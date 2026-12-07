@@ -44,6 +44,10 @@ export interface PublicRecord {
   publicId: string;
   type: string;
   fields: Record<string, unknown>;
+  /**
+   * When the record was first published: for a record-mode type, when it was created; for a projection type, when its public copy was
+   * first written. It does not move when the record is edited; a record published again after being unpublished gets a new value.
+   */
   publishedAt?: string;
   /** For a type that publishes a location at a coarser precision: each location field's precision. */
   geoPrecision?: Record<string, unknown>;
@@ -109,13 +113,46 @@ export interface PublicSet {
 
 export interface PublicSearchOptions {
   /**
-   * The text to search for, at most 256 characters. It is optional with `near`, with `sortBy` or with at least one filter. With `near`,
+   * The text to search for, at most 256 characters. It is optional with `near`, with `sortBy`, with at least one filter or with `publishedAfter`/`publishedBefore`. With `near`,
    * results come nearest first. With `sortBy`, they come in that field's order. With a filter, they come in a fixed order, the same on
    * every page, while at most 2,000 index entries match and no search limit stops the search. A blank `q` is not sent.
    */
   q?: string;
   /** `text`, `semantic` or `hybrid`: one the type offers. With `sortBy` it is `text`. */
   mode?: 'text' | 'semantic' | 'hybrid';
+  /**
+   * How the words of `q` match in a `text` or `hybrid` search: `'or'` (any word, the default), `'and'` (every word) or `'phrase'` (the
+   * words in order). Needs `q`; not on a `semantic` search.
+   */
+  textMode?: 'or' | 'and' | 'phrase';
+  /** With `textMode: 'phrase'` only: how many positions apart the words may be, 0 to 10 (default 0, adjacent). */
+  slop?: number;
+  /**
+   * `'en'` (the default) leaves common English words such as "and" and "the" out of an `'or'` or `'and'` match; `'none'` keeps every
+   * word. Needs `q`; not with `'phrase'`, which always keeps every word.
+   */
+  stopwords?: 'en' | 'none';
+  /**
+   * On a `semantic` or `hybrid` search: the lowest semantic similarity a result may have, 0.15 (the default) to 1, with at most 2 decimal
+   * places (for example `0.25`; a computed value such as `0.1 + 0.2` is refused). It can only raise the floor. Needs `q`; not with `sortBy`.
+   */
+  minSimilarity?: number;
+  /**
+   * On a `hybrid` search: how much of the keyword match is kept, as the lowest fraction (0 to 1, default 0.3) of the best keyword match's
+   * relevance, with at most 2 decimal places (for example `0.25`). Below 0.3 it keeps more keyword matches (0 keeps every one), above it
+   * fewer, and it can change the order of the results. Needs `q`; not with `sortBy`.
+   */
+  minTextRelevance?: number;
+  /**
+   * Only records published at or after this instant. A `Date`, or a string in a spelling the route takes:
+   * `YYYY-MM-DDTHH:MM:SS.sssZ` (what `Date.prototype.toISOString()` returns) or, on a whole second, `YYYY-MM-DDTHH:MM:SSZ` (how a
+   * result's `publishedAt` is spelled on a whole second, so a served value can be sent back as is). Inclusive. Works with or without
+   * `q`; with no `q` it filters a listing of the type's records in no meaningful order, of which at most the first 240 can be paged.
+   * A type not prepared for it answers `400` `PUBLIC_SEARCH_WINDOW_NOT_READY`.
+   */
+  publishedAfter?: Date | string;
+  /** Only records published at or before this instant; the same spelling and rules as {@link PublicSearchOptions.publishedAfter}. */
+  publishedBefore?: Date | string;
   near?: PublicNear;
   /**
    * Filters on fields the type marks filterable: a value is sent as `filter.<field>` (at most 128 characters); a {@link PublicRange} on a
@@ -163,6 +200,16 @@ function isClientRuntime(): boolean {
   if (typeof g.window !== 'undefined' && typeof g.document !== 'undefined') return true;
   if (g.navigator?.product === 'ReactNative') return true;
   return typeof g.importScripts === 'function';
+}
+
+/**
+ * A window bound as the route spells it: a `Date` as `toISOString()` gives it; a string as given, for the server to judge. An invalid
+ * `Date` is refused here, before any request, with its own message (not `toISOString()`'s "Invalid time value").
+ */
+function instantParam(value: Date | string): string {
+  if (typeof value === 'string') return value;
+  if (Number.isNaN(value.getTime())) throw new RangeError('publishedAfter and publishedBefore must be valid dates.');
+  return value.toISOString();
 }
 
 /** A coordinate as the API wants it: a plain decimal with at most 6 decimal places, never exponent notation. */
@@ -291,8 +338,12 @@ export function createPublicClient(options: PublicClientOptions): PublicClient {
         },
         {
           ...(requestOptions?.abortSignal ? { abortSignal: requestOptions.abortSignal } : {}),
-          // `sortBy` and `order` ride the raw query parameters, as the filters do: the generated request type of an older SDK does not name them
+          // `sortBy`, `order`, `textMode`, `slop`, `stopwords`, `minSimilarity`, `minTextRelevance`, `publishedAfter` and `publishedBefore`
+          // ride the raw query parameters, as the filters do: the generated request type of an older SDK does not name them
           ...(searchOptions.filters || searchOptions.sortBy !== undefined || searchOptions.order !== undefined
+            || searchOptions.textMode !== undefined || searchOptions.slop !== undefined || searchOptions.stopwords !== undefined
+            || searchOptions.minSimilarity !== undefined || searchOptions.minTextRelevance !== undefined
+            || searchOptions.publishedAfter !== undefined || searchOptions.publishedBefore !== undefined
             ? {
                 queryParams: {
                   ...(searchOptions.filters
@@ -300,6 +351,13 @@ export function createPublicClient(options: PublicClientOptions): PublicClient {
                     : {}),
                   ...(searchOptions.sortBy !== undefined ? { sortBy: searchOptions.sortBy } : {}),
                   ...(searchOptions.order !== undefined ? { order: searchOptions.order } : {}),
+                  ...(searchOptions.textMode !== undefined ? { textMode: searchOptions.textMode } : {}),
+                  ...(searchOptions.slop !== undefined ? { slop: String(searchOptions.slop) } : {}),
+                  ...(searchOptions.stopwords !== undefined ? { stopwords: searchOptions.stopwords } : {}),
+                  ...(searchOptions.minSimilarity !== undefined ? { minSimilarity: String(searchOptions.minSimilarity) } : {}),
+                  ...(searchOptions.minTextRelevance !== undefined ? { minTextRelevance: String(searchOptions.minTextRelevance) } : {}),
+                  ...(searchOptions.publishedAfter !== undefined ? { publishedAfter: instantParam(searchOptions.publishedAfter) } : {}),
+                  ...(searchOptions.publishedBefore !== undefined ? { publishedBefore: instantParam(searchOptions.publishedBefore) } : {}),
                 },
               }
             : {}),

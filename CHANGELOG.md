@@ -3,6 +3,32 @@
 All notable changes to `@vectros-ai/react` are documented here.
 This project adheres to [Semantic Versioning](https://semver.org).
 
+## 0.20.0 — 2026-12-06
+
+### Added
+
+- **Match options on `search`.** `PublicSearchOptions` takes `textMode` (`'or'`, the default, `'and'` or `'phrase'`), `slop` (0 to 10,
+  with `'phrase'`) and `stopwords` (`'en'`, the default, or `'none'`), sent as the public search route's query parameters. With the
+  default `stopwords`, common English words such as "and" and "the" no longer widen an `'or'` match or have to be present in an `'and'`
+  match. It also takes `minSimilarity` (0.15 to 1, on a `'semantic'` or `'hybrid'` search, only raising the floor) and
+  `minTextRelevance` (0 to 1, default 0.3, on a `'hybrid'` search: how much of the keyword match is kept; it can be raised or lowered).
+- **Search by publish time.** `PublicSearchOptions` takes `publishedAfter` and `publishedBefore`, each a `Date` or a
+  `YYYY-MM-DDTHH:MM:SS.sssZ` string (or, on a whole second, `YYYY-MM-DDTHH:MM:SSZ`, so a result's `publishedAt` can be sent back as is),
+  inclusive. An invalid `Date` is refused before any request with a `RangeError`. A type not prepared for it answers
+  `PUBLIC_SEARCH_WINDOW_NOT_READY`; its message says whether to retry later or whether it will not become available on its own.
+- **Public-media upload helpers in `/core`.** `uploadMedia` uploads one image of a public-media document type: it declares `size` from the exact bytes it sends, sends the upload response's `requiredHeaders`, and refuses an empty file or a HEIC or HEIF photo before any request (`MEDIA_FORMAT_NOT_ACCEPTED`, with `convertTo: 'image/jpeg'`). It takes a `signal`, and other upload fields through `uploadFields`.
+- **`prepareMediaForUpload`** converts a HEIC or HEIF photo to JPEG on a React Native device with the app's own `expo-image-manipulator` module, so the size uploaded is the converted file's. The file's first bytes decide its format where they show one. With `maxBytes` it makes a larger photo smaller until it fits.
+- **`waitForMedia`** reads an uploaded image until it is `READY`, `PUBLISHED` or `REJECTED`.
+- Failures are a `MediaUploadError` with a stable `code`: the API's `errorCode`, or `MEDIA_UPLOAD_FAILED`, `MEDIA_CONVERSION_FAILED` or `MEDIA_TOO_LARGE`. `isHeicMedia`, `mediaTypeFromFileName` and `mediaHead` are exported.
+- The media upload helpers need `@vectros-ai/sdk` 0.51.0 or later.
+
+### Changed
+
+- **A projection type's `publishedAt` no longer moves when the record is edited** (server change): it is when the record's public copy
+  was first written, and a record published again after being unpublished gets a new value.
+- **Built and tested against SDK 0.52.0.** The SDK stays a peer dependency (`>=0.9.0`); nothing in the shipped bundle changes for this.
+- The documentation of `q` says it is also optional with `publishedAfter` or `publishedBefore`.
+
 ## 0.19.0 — 2026-11-25
 
 ### Added

@@ -204,6 +204,75 @@ describe('createPublicClient: the reads', () => {
     expect([plain.get('sortBy'), plain.has('order'), plain.get('q')]).toEqual(['price', false, 'beach']);
   });
 
+  it('search sends textMode, slop and stopwords as query parameters, and none of them when they are not set', async () => {
+    const r = recorder([
+      { body: { data: [], hasMore: false } },
+      { body: { data: [], hasMore: false } },
+      { body: { data: [], hasMore: false } },
+    ]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    await pub.search('event', { q: 'rock and roll', textMode: 'phrase', slop: 2 });
+    const phrase = (r.calls[0] as Call).url.searchParams;
+    expect([phrase.get('q'), phrase.get('textMode'), phrase.get('slop'), phrase.has('stopwords')]).toEqual(['rock and roll', 'phrase', '2', false]);
+    await pub.search('event', { q: 'beach and sea', textMode: 'and', stopwords: 'none' });
+    const and = (r.calls[1] as Call).url.searchParams;
+    expect([and.get('textMode'), and.get('stopwords'), and.has('slop')]).toEqual(['and', 'none', false]);
+    await pub.search('event', { q: 'beach' });
+    const plain = (r.calls[2] as Call).url.searchParams;
+    expect([plain.has('textMode'), plain.has('slop'), plain.has('stopwords')]).toEqual([false, false, false]);
+  });
+
+  it('search sends minSimilarity and minTextRelevance as query parameters, and neither when they are not set', async () => {
+    const r = recorder([{ body: { data: [], hasMore: false } }, { body: { data: [], hasMore: false } }]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    await pub.search('event', { q: 'the sea', mode: 'hybrid', minSimilarity: 0.5, minTextRelevance: 0.25 });
+    const set = (r.calls[0] as Call).url.searchParams;
+    expect([set.get('minSimilarity'), set.get('minTextRelevance')]).toEqual(['0.5', '0.25']);
+    await pub.search('event', { q: 'the sea' });
+    const plain = (r.calls[1] as Call).url.searchParams;
+    expect([plain.has('minSimilarity'), plain.has('minTextRelevance')]).toEqual([false, false]);
+  });
+
+  it('search sends publishedAfter and publishedBefore in the route\'s one instant spelling, from a Date or a string, and neither when unset', async () => {
+    const r = recorder([{ body: { data: [], hasMore: false } }, { body: { data: [], hasMore: false } }, { body: { data: [], hasMore: false } }]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    await pub.search('event', { publishedAfter: new Date(Date.UTC(2026, 10, 20)), publishedBefore: '2026-11-20T23:59:59.999Z' });
+    const set = (r.calls[0] as Call).url.searchParams;
+    expect([set.get('publishedAfter'), set.get('publishedBefore')]).toEqual(['2026-11-20T00:00:00.000Z', '2026-11-20T23:59:59.999Z']);
+    await pub.search('event', { q: 'beach', publishedBefore: 'yesterday' });
+    expect((r.calls[1] as Call).url.searchParams.get('publishedBefore')).toBe('yesterday');
+    await pub.search('event', { q: 'beach' });
+    const plain = (r.calls[2] as Call).url.searchParams;
+    expect([plain.has('publishedAfter'), plain.has('publishedBefore')]).toEqual([false, false]);
+  });
+
+  it('search refuses an invalid Date window bound before any request, and passes a whole-second string through', async () => {
+    const r = recorder([{ body: { data: [], hasMore: false } }]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    await expect(pub.search('event', { publishedAfter: new Date('not a date') })).rejects.toThrow(RangeError);
+    await expect(pub.search('event', { publishedBefore: new Date(Number.NaN) })).rejects.toThrow('must be valid dates');
+    expect(r.calls.length).toBe(0);
+    await pub.search('event', { publishedAfter: '2026-11-20T09:30:00Z' });
+    expect((r.calls[0] as Call).url.searchParams.get('publishedAfter')).toBe('2026-11-20T09:30:00Z');
+  });
+
+  it('search sends a threshold of 0 and of 1 as "0" and "1"', async () => {
+    const r = recorder([{ body: { data: [], hasMore: false } }]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    await pub.search('event', { q: 'the sea', mode: 'hybrid', minSimilarity: 1, minTextRelevance: 0 });
+    const q = (r.calls[0] as Call).url.searchParams;
+    expect([q.get('minSimilarity'), q.get('minTextRelevance')]).toEqual(['1', '0']);
+  });
+
+  it('search sends slop 0 as "0", and an out-of-range slop as given, for the server to refuse', async () => {
+    const r = recorder([{ body: { data: [], hasMore: false } }, { body: { data: [], hasMore: false } }]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    await pub.search('event', { q: 'rock and roll', textMode: 'phrase', slop: 0 });
+    expect((r.calls[0] as Call).url.searchParams.get('slop')).toBe('0');
+    await pub.search('event', { q: 'rock and roll', textMode: 'phrase', slop: 11 });
+    expect((r.calls[1] as Call).url.searchParams.get('slop')).toBe('11');
+  });
+
   it('search without sortBy and order sends neither', async () => {
     const r = recorder([{ body: { data: [], hasMore: false } }]);
     const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });

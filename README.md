@@ -74,7 +74,8 @@ so they look and behave the same without copy-paste:
   Together, `status`, `errorCode` and `detail` let you choose your own copy without wrapping the runner.
 - **Public reads** — `createPublicClient({ key: 'pub_...' })` from `@vectros-ai/react/public` reads an app context's public records
   anonymously: `get(type, publicId)`, `list(type, { by: { city: 'Lisbon' } })` (one published lookup field; pass
-  `nextCursor` back as `cursor`), `listAll(...)` (every page, as an async iterable) and `search(type, { q, mode, near, filters, sortBy, order })`.
+  `nextCursor` back as `cursor`), `listAll(...)` (every page, as an async iterable) and `search(type, { q, mode, textMode, slop, stopwords, minSimilarity, minTextRelevance, publishedAfter, publishedBefore, near, filters, sortBy, order })`
+  (`publishedAfter` and `publishedBefore` keep only the records published in that window; each takes a `Date` or a `YYYY-MM-DDTHH:MM:SS.sssZ` string, or `YYYY-MM-DDTHH:MM:SSZ` on a whole second, inclusive).
   It takes only a publishable key and refuses an `sk_`, `ssk_` or `st_` credential; a server key (`pubs_...`) needs its
   `serverSecret`, is refused in a browser page, a Web Worker or a React Native app, and sends its secret only to an
   `https:` base URL (plain `http:` only to localhost). Failed reads throw the SDK's errors (read them with
@@ -82,6 +83,14 @@ so they look and behave the same without copy-paste:
   entry because it is the one part of this package that loads `@vectros-ai/sdk` at runtime: `/core` stays type-only on
   the SDK. The package's `@vectros-ai/sdk` peer range stays `>=0.9.0`, so installing it does not force an SDK
   upgrade; `/public` itself needs 0.50.0 or later, checked when `createPublicClient` is called (it throws on an older SDK).
+- **Public-media uploads** — `uploadMedia(client, { schemaId, bytes, contentType, fileName })` from `/core` uploads one
+  image of a public-media document type: it declares `size` from the exact bytes it sends, sends the response's
+  `requiredHeaders` with the PUT, and refuses a HEIC or HEIF file before any request with the API's own code,
+  `MEDIA_FORMAT_NOT_ACCEPTED` (`convertTo: 'image/jpeg'`). `prepareMediaForUpload(asset, { imageManipulator })`
+  re-saves a picked or captured HEIC photo as JPEG on a React Native device (the app passes its own
+  `expo-image-manipulator` module in), and can make a photo smaller to fit a `maxBytes`. `waitForMedia` reads the
+  image until it is processed. Failures are a `MediaUploadError` with a stable `code`. The full guide is
+  [Public media](https://docs.vectros.ai/guides/data-model/public-media).
 - **Schema-driven record UI** — `RecordFormFields` renders a typed input per schema field
   (string/number/boolean/date/enum) from a `FieldDef[]` + `renderHints`, and
   `deriveValueColumns`/`sortRecords`/`payloadMatchesQuery` derive a records-list table (columns,
@@ -123,7 +132,7 @@ import { CognitoAuthProvider } from '@vectros-ai/react/providers/cognito';
 
 Import the headless entry, `@vectros-ai/react/core`, and the Expo provider. `/core` holds everything that does
 not render MUI: auth state and hooks, tenant and scope gates, the token cache, the streaming inference hook, the
-schema form logic, the API error helpers and `IntlProvider`. It needs only `react`, `react-intl`,
+schema form logic, the API error helpers, the public-media upload helpers and `IntlProvider`. It needs only `react`, `react-intl`,
 `@tanstack/react-query` and `@vectros-ai/sdk`. The root entry needs the web UI kit, so a React Native app must
 not import it. Package `exports` resolution is required: Expo SDK 53 or later (React Native 0.79 or later).
 
