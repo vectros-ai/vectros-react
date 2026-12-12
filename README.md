@@ -41,8 +41,10 @@ so they look and behave the same without copy-paste:
   `statusCodeOf`/`isVersionConflict`/`errorCodeOf` helpers they're built on — pull an error's
   message, request id, HTTP status, an HTTP 409 test, or the API's own machine-readable `errorCode`
   out of any Vectros SDK error without hand-rolling the same extraction per app. `isVersionConflict`
-  is a status test only: it is true for any 409. On a record or document update a 409 means the item
-  changed while your update was in flight, whether or not you sent `expectedVersion`; other routes answer
+  is a status test only: it is true for any 409. On a record or document update a 409 usually means the item
+  changed while your update was in flight (`VERSION_CONFLICT`), whether or not you sent `expectedVersion`; it can
+  also be `SUBJECT_ERASURE_IN_PROGRESS` (an erasure of the data's owner is running, so retrying does not help) or,
+  on a document, `PUBLIC_MEDIA_TYPE_CHANGE_NOT_ALLOWED`. Other routes answer
   409 for other reasons, such as deleting a schema that records, documents, users or entities still use. `errorCodeOf` is what separates two causes a status test
   cannot: `VERSION_CONFLICT` (reload and retry) and `RESOURCE_IN_USE` (retrying the identical request
   never succeeds) both arrive as HTTP 409.
@@ -74,8 +76,10 @@ so they look and behave the same without copy-paste:
   Together, `status`, `errorCode` and `detail` let you choose your own copy without wrapping the runner.
 - **Public reads** — `createPublicClient({ key: 'pub_...' })` from `@vectros-ai/react/public` reads an app context's public records
   anonymously: `get(type, publicId)`, `list(type, { by: { city: 'Lisbon' } })` (one published lookup field; pass
-  `nextCursor` back as `cursor`), `listAll(...)` (every page, as an async iterable) and `search(type, { q, mode, textMode, slop, stopwords, minSimilarity, minTextRelevance, publishedAfter, publishedBefore, near, filters, sortBy, order })`
-  (`publishedAfter` and `publishedBefore` keep only the records published in that window; each takes a `Date` or a `YYYY-MM-DDTHH:MM:SS.sssZ` string, or `YYYY-MM-DDTHH:MM:SSZ` on a whole second, inclusive).
+  `nextCursor` back as `cursor`), `listAll(...)` (every page, as an async iterable) and `search(type, { q, mode, textMode, slop, stopwords, minSimilarity, minTextRelevance, publishedAfter, publishedBefore, near, unlocated, filters, sortBy, order, offset, limit })`
+  (`publishedAfter` and `publishedBefore` keep only the records published in that window; each takes a `Date` or a `YYYY-MM-DDTHH:MM:SS.sssZ` string, or `YYYY-MM-DDTHH:MM:SSZ` on a whole second, inclusive;
+  `unlocated: 'include'` with `near` and `q` also keeps the records that have no location).
+  `filters` maps a filterable field to a value, a `PublicRange` (`{ from?, to?, gt?, lt?, ne? }`; string bounds on a `string` or `enum` field in `text` search only), a `PublicSet` (`{ in }`, 1 to 25 values) or a `PublicExclusion` (`{ ne }` or `{ nin }`; a record with no value is kept). An unknown key, or `from` with `gt` (or `to` with `lt`), throws a `RangeError`. `ne`, `nin`, `gt`, `lt`, string ranges and `unlocated` need API 0.53.0.
   It takes only a publishable key and refuses an `sk_`, `ssk_` or `st_` credential; a server key (`pubs_...`) needs its
   `serverSecret`, is refused in a browser page, a Web Worker or a React Native app, and sends its secret only to an
   `https:` base URL (plain `http:` only to localhost). Failed reads throw the SDK's errors (read them with
@@ -92,7 +96,7 @@ so they look and behave the same without copy-paste:
   image until it is processed. Failures are a `MediaUploadError` with a stable `code`. The full guide is
   [Public media](https://docs.vectros.ai/guides/data-model/public-media).
 - **Schema-driven record UI** — `RecordFormFields` renders a typed input per schema field
-  (string/number/boolean/date/enum) from a `FieldDef[]` + `renderHints`, and
+  (string/number/boolean/date/datetime/instant/enum) from a `FieldDef[]` + `renderHints`, and
   `deriveValueColumns`/`sortRecords`/`payloadMatchesQuery` derive a records-list table (columns,
   client-side sort, free-text filter) from the same schema shape — build a record editor/list page
   around these instead of hand-rolling one per record type.

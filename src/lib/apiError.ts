@@ -2,7 +2,7 @@
 // API error helpers — pull the support-correlation id and message out of a
 // failed SDK call.
 //
-// Every partner-API error body is always-valid JSON of the shape
+// Every Vectros API error body is always-valid JSON of the shape
 // `{ "message": string, "requestId": string, ...}`. The SDK surfaces it as
 // `VectrosError.body` (typed `unknown`). These helpers duck-type that body so
 // a host app can show the `requestId`/message for support WITHOUT importing
@@ -27,11 +27,12 @@ export function statusCodeOf(err: unknown): number | undefined {
  * {@link statusCodeOf} so it doesn't depend on importing the SDK's
  * `ConflictError` class.
  *
- * **On a record or document UPDATE this means the item changed while your
- * update was in flight** — whether or not you sent `expectedVersion` — and that
- * is the case this helper is for. Those paths raise no other 409 (immutable
- * identifiers are ignored on update), so a 409 there is unambiguous and
- * "someone else changed this; reload and try again" is the right thing to say.
+ * **On a record or document UPDATE this usually means the item changed while
+ * your update was in flight** — whether or not you sent `expectedVersion` — and
+ * that is the case this helper is for. Those paths can also answer 409 with
+ * `SUBJECT_ERASURE_IN_PROGRESS` (an erasure of the data's owner is running, so
+ * retrying does not help) and, on a document, `PUBLIC_MEDIA_TYPE_CHANGE_NOT_ALLOWED`;
+ * check {@link errorCodeOf} before telling the user to reload and try again.
  *
  * **It is a status-code test, not a cause test, and 409 is not reserved to
  * version conflicts across the rest of the API.** Other endpoints answer 409
@@ -104,7 +105,7 @@ export function extractRequestId(err: unknown): string | undefined {
 
 /**
  * Extract the human-readable `message` from a failed SDK call's error envelope,
- * if present. Reads `err.body.message` — the always-valid partner-API error JSON
+ * if present. Reads `err.body.message` — the always-valid Vectros API error JSON
  * whose `message` is a client-facing string (uniform error contract): e.g. a
  * `400` naming the out-of-range number field and how to fix it. Returns
  * undefined for a non-API error (network, abort) or a malformed / empty body so

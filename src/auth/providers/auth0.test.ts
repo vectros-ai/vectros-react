@@ -302,7 +302,7 @@ describe('Auth0AuthProvider.signOut', () => {
 });
 
 describe('Auth0AuthProvider.exchangeToken / mintPartnerApiToken', () => {
-  it('exchanges the current ACCESS token (not the ID token) for a partner-API bearer', async () => {
+  it('exchanges the current ACCESS token (not the ID token) for a Vectros API bearer', async () => {
     // Not getIdTokenClaims — the exchange contract requires the presented
     // token's `aud` claim to equal the registered issuer's audience, which
     // only the access token carries (an ID token's `aud` is always the

@@ -273,7 +273,7 @@ export class Auth0AuthProvider implements AuthProviderAdapter, HostedRedirectAut
   }
 
   /**
-   * Exchange the current Auth0 session for a Vectros partner-API `st_*`
+   * Exchange the current Auth0 session for a Vectros API `st_*`
    * bearer via `POST /v1/auth/token/exchange` (RFC 8693 token exchange).
    *
    * Presents the ACCESS token, not the ID token, and this is load-bearing:

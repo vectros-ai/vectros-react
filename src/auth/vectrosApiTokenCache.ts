@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
-// Partner-API token cache — module-local, in-memory, per (tenant, context).
+// Vectros API token cache — module-local, in-memory, per (tenant, context).
 //
-// A reference app authenticates to the partner API (/v1/*) with a short-lived
+// A reference app authenticates to the Vectros API (/v1/*) with a short-lived
 // st_* bearer scoped to ONE tenant and ONE AppContext. This module caches those
 // bearers and hands them to the axios request interceptor (non-React code that
 // can't call `useAuth()`).
@@ -157,7 +157,7 @@ function delay(ms: number): Promise<void> {
 }
 
 /**
- * Mints a partner-API bearer scoped to `tenantId` and (optionally) `contextId`,
+ * Mints a Vectros API bearer scoped to `tenantId` and (optionally) `contextId`,
  * returning the raw token + its expiry (epoch ms). When `contextId` is omitted
  * the mint targets the caller's default/derived context (admin-app's behavior);
  * when supplied, the minted token's `context_id` claim is that context (the
@@ -181,7 +181,7 @@ export type PartnerApiTokenMinter = (
 }>;
 
 /**
- * Exchanges an already-minted partner-API bearer for one with a single
+ * Exchanges an already-minted Vectros API bearer for one with a single
  * identity namespace assumed to a different admitted value — the SDK client
  * method for `POST /v1/auth/token/assume`. `bearer` is the BASE (tenant,
  * context) token this cache already holds; the Vectros reference impl calls
@@ -242,7 +242,7 @@ function slotKey(tenantId: TenantId, contextId?: string, override?: VectrosIdent
 }
 
 /**
- * Register the function this cache uses to mint partner-API bearers. Call once
+ * Register the function this cache uses to mint Vectros API bearers. Call once
  * at app boot (after the auth adapter exists). Tests can call this with a mock —
  * there is no DI framework gluing it together.
  */
@@ -262,7 +262,7 @@ export function setPartnerApiTokenAssumer(source: PartnerApiTokenAssumer): void 
 }
 
 /**
- * Get a partner-API st_* bearer for `(tenantId, contextId)`, minting a fresh one
+ * Get a Vectros API st_* bearer for `(tenantId, contextId)`, minting a fresh one
  * if the cached value is absent or near expiry. `contextId` is optional — omit
  * it for the tenant-default context (admin-app), supply it for a specific
  * data-plane context (app.vectros.ai's switcher). Returns the raw token string —
@@ -495,7 +495,7 @@ export function getVectrosResolvedScope(
  * The counter is global (not per-slot) on purpose: the underlying Cognito
  * session is shared, so a logout invalidates every slot. A tenant or context
  * switch also calls this, so a bearer for the previous tenant/context can never
- * survive the switch. Without the generation bump, "clear drops the partner-API
+ * survive the switch. Without the generation bump, "clear drops the Vectros API
  * tokens" would be a lie for the window between a mint's start and finish — a
  * real cross-identity/context token leak. The mint's try block re-checks the
  * generation before writing.

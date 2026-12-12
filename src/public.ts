@@ -20,6 +20,7 @@ export type {
   PublicNear,
   PublicRange,
   PublicSet,
+  PublicExclusion,
   PublicRecord,
   PublicRecordPage,
   PublicRequestOptions,

@@ -208,8 +208,8 @@ function mapCognitoMfaType(type: string): MfaMethod | null {
  * deployment).
  *
  * - `developerApiBase` — base URL of the Cognito-gated developer API the provider
- *   calls to resolve memberships and mint partner-API tokens
- *   (e.g. `https://api.staging.vectros.ai`).
+ *   calls to resolve memberships and mint Vectros API tokens
+ *   (e.g. `https://api.vectros.ai`).
  * - `productName` — human-facing product name used as the TOTP issuer label shown
  *   in authenticator apps (e.g. "Vectros Admin").
  *
@@ -526,11 +526,11 @@ export class CognitoAuthProvider
   }
 
   /**
-   * Mint a short-lived partner-API bearer (st_*) scoped to `tenantId`. The
-   * Admin App authenticates to the partner API (/v1/*) with THIS, not the
+   * Mint a short-lived Vectros API bearer (st_*) scoped to `tenantId`. The
+   * Admin App authenticates to the Vectros API (/v1/*) with THIS, not the
    * Cognito id token. Returns the token + its expiry (epoch ms).
    *
-   * NOT part of AuthProviderAdapter: this is the Vectros-specific partner-API
+   * NOT part of AuthProviderAdapter: this is the Vectros-specific API
    * bridge (it mints via the developer API's scoped-token endpoint, whose
    * `tenant=live|test` param is derived from the tenant's membership kind).
    * The host app wires it into the token cache via setPartnerApiTokenMinter; a
@@ -583,7 +583,7 @@ export class CognitoAuthProvider
   /**
    * List the app contexts the OWNER can reach in `tenantId`. Reads the
    * OWNER-gated developer-API enumeration (`GET /developer/app-contexts?tenant=
-   * <live|test>`) — NOT the partner data API, whose `listAppContexts` confines a
+   * <live|test>`) — NOT the Vectros data API, whose `listAppContexts` confines a
    * context-scoped token to its own context (so it can't enumerate siblings).
    * The `tenant` kind is derived from the membership, mirroring the scoped-token
    * mint. Paginates fully; returns [] on no-session / not-an-owner (403/404).

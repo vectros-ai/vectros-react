@@ -425,7 +425,7 @@ export interface HostedRedirectAuth {
    *
    * Deliberately returns `void`, not a token: this call's job is ONLY to
    * perform the server-side bind (the caller's identity transitions from
-   * PENDING to ACTIVE). It does not populate this package's partner-API
+   * PENDING to ACTIVE). It does not populate this package's Vectros API
    * token cache — the next ordinary API call re-mints through the ordinary
    * (invite-token-free) path, which now succeeds because the bind already
    * happened. Throws on a bad/expired/already-used invite token, or an
@@ -514,7 +514,7 @@ export interface VectrosTenancyProvider {
    * wired app contexts can omit it, and the switcher degrades to no
    * owner-listed contexts. The Cognito reference impl reads the OWNER-gated
    * developer-API enumeration (a context-scoped data token deliberately
-   * cannot list sibling contexts, so this is NOT the partner data API). The
+   * cannot list sibling contexts, so this is NOT the Vectros data API). The
    * `tenantId` is provider-agnostic — the impl maps it to its own backend
    * (the Cognito impl resolves it to the tenant's live/test kind).
    */

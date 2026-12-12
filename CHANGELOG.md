@@ -3,6 +3,37 @@
 All notable changes to `@vectros-ai/react` are documented here.
 This project adheres to [Semantic Versioning](https://semver.org).
 
+## 0.21.0 — 2026-12-11
+
+### Breaking changes
+
+- **A `search` filter object that names a key the client does not know, or mixes a set with a range, throws a `RangeError`**
+  before any request: for example a misspelt bound such as `form`, an extra property such as `label`, or `{ in: [...], from: 1 }`.
+  0.20.0 sent such a filter without the extra part, so the search ran with a wider filter than written. Remove the extra key,
+  and keep to one kind of filter per field (a range may carry `ne`).
+
+### Added
+
+- **Exclusion filters on `search`.** A filter value of `{ ne: value }` is sent as `filter.<field>.ne` and leaves out the records whose
+  value is `value` (a `string`, `enum`, `number`, `instant` or `boolean` field); `{ nin: [a, b] }` is sent as `filter.<field>.nin` and
+  leaves out the records whose value is any of them (a `string`, `enum`, `number` or `instant` field), sorted and without duplicates as a
+  set is. A record with no value for the field is kept. Not on a `date` or `array` field. The `PublicExclusion` type is exported. Needs
+  a server that takes these filters (API 0.53.0).
+- **Exclusive bounds, string ranges and a range with `ne` on `search`.** A `PublicRange` takes `gt` and `lt`, sent as `filter.<field>.gt`
+  and `filter.<field>.lt` (bounds that leave their own value out, in place of `from` and `to`), takes string bounds for a range on a
+  `string` or `enum` field in `text` search (a bound may contain letters and digits of any alphabet, `_`, `.` and `-`, not first; a value
+  with spaces or other characters, or one that reads as a number (`02134`, `inf` and `nan` included), a date, an IPv4 address or
+  `true`/`false`, can't be a bound), and takes `ne`, sent as `filter.<field>.ne` beside the bounds. Sending `from` with `gt`, or
+  `to` with `lt`, throws a `RangeError`. A set holds up to 25 values (was 10), and `q` up to 512 characters and 32 words. Needs a server
+  that takes these (API 0.53.0).
+- **Records with no location in a search near a place.** `PublicSearchOptions` takes `unlocated: 'include'`: with `near` and `q`, the
+  records that have no location are kept beside those within the radius, in the usual order, with no `distanceMeters`. Needs a server
+  that takes it (API 0.53.0).
+
+### Changed
+
+- **Built and tested against SDK 0.53.0.** The SDK stays a peer dependency (`>=0.9.0`); nothing in the shipped bundle changes for this.
+
 ## 0.20.0 — 2026-12-06
 
 ### Added

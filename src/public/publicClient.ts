@@ -84,8 +84,16 @@ export interface PublicNear {
 }
 
 /**
- * A range filter on a filterable `number`, `date` or `instant` field, sent as `filter.<field>.from` and `filter.<field>.to` (both inclusive; either
- * alone is open on the other side; a range with neither throws a `RangeError` rather than search unfiltered). A number bound is a plain
+ * A range filter on a filterable `number`, `date`, `instant`, or (in `text` search) `string` or `enum` field. `from` and `to` are sent as
+ * `filter.<field>.from` and `filter.<field>.to` (both inclusive; either alone is open on the other side; a range with no bound and no `ne`
+ * throws a `RangeError` rather than search unfiltered). `gt` and `lt` are bounds that
+ * leave their own value out, sent as `filter.<field>.gt` and `filter.<field>.lt`, in place of `from` and `to` (sending `from` with `gt`, or
+ * `to` with `lt`, throws a `RangeError`); on a `date` field `gt` starts the day after its day and `lt` ends the day before. A filterable
+ * `string` or `enum` field takes a range in `text` search only, its values compared by Unicode code point; a string bound is 1 to 128
+ * characters and may contain letters and digits of any alphabet, `_`, `.` and `-` (not first); a value with spaces or other characters
+ * cannot be used as a bound, and nor can one that reads as a number (a zero-padded code
+ * such as `02134` included, and `inf` or `nan`), a date (`YYYY-MM-DD`), an IPv4 address or `true`/`false` (the server refuses it; bounds are compared
+ * in their composed Unicode form, NFC). `ne` leaves one value out of the range, sent as `filter.<field>.ne`. A number bound is a plain
  * decimal in its shortest form, at most 15 digits before and 15 after the point: a `number` that would print otherwise (`1e21`,
  * `0.1 + 0.2`) throws a `RangeError`, so round it first. A date bound is a calendar day, `YYYY-MM-DD`, in UTC (`to` includes the whole
  * day). An `instant` bound is a moment in UTC to the millisecond, `YYYY-MM-DDTHH:MM:SS.sssZ`; both bounds are inclusive, so a whole day
@@ -99,21 +107,42 @@ export interface PublicNear {
 export interface PublicRange {
   from?: string | number;
   to?: string | number;
+  gt?: string | number;
+  lt?: string | number;
+  ne?: string | number | boolean;
+  in?: never;
+  nin?: never;
 }
 
 /**
  * A set filter on a filterable `string`, `enum`, `number` or `instant` field, sent as `filter.<field>.in=a,b`: a result matches any value in the set.
- * 1 to 10 values; the client sorts them and drops duplicates (the server takes one spelling only): by value when every value is a plain
+ * 1 to 25 values; the client sorts them and drops duplicates (the server takes one spelling only): by value when every value is a plain
  * decimal in its shortest form (no leading or trailing zero, no plus sign, no `-0`), otherwise in character-code order. A value cannot be empty or contain a comma; a number value follows the same rule as a
  * {@link PublicRange} bound. Either rule broken throws a `RangeError` before any request.
  */
 export interface PublicSet {
   in: ReadonlyArray<string> | ReadonlyArray<number>;
+  nin?: never;
+  ne?: never;
+  from?: never;
+  to?: never;
+  gt?: never;
+  lt?: never;
 }
+
+/**
+ * An exclusion filter: `{ ne: value }` is sent as `filter.<field>.ne` and leaves out the records whose value is `value`, on a filterable
+ * `string`, `enum`, `number`, `instant` or `boolean` field; `{ nin: [a, b] }` is sent as `filter.<field>.nin` and leaves out the records
+ * whose value is any of them, on a filterable `string`, `enum`, `number` or `instant` field, under the rules of a {@link PublicSet}
+ * (the client sorts the values and drops duplicates). A record with no value for the field is kept. Not on a `date` or `array` field.
+ */
+export type PublicExclusion =
+  | { ne: string | number | boolean; nin?: never; in?: never; from?: never; to?: never; gt?: never; lt?: never }
+  | { nin: ReadonlyArray<string> | ReadonlyArray<number>; ne?: never; in?: never; from?: never; to?: never; gt?: never; lt?: never };
 
 export interface PublicSearchOptions {
   /**
-   * The text to search for, at most 256 characters. It is optional with `near`, with `sortBy`, with at least one filter or with `publishedAfter`/`publishedBefore`. With `near`,
+   * The text to search for, at most 512 characters and 32 words (a word is a run of letters and digits: any other character separates words). It is optional with `near`, with `sortBy`, with at least one filter or with `publishedAfter`/`publishedBefore`. With `near`,
    * results come nearest first. With `sortBy`, they come in that field's order. With a filter, they come in a fixed order, the same on
    * every page, while at most 2,000 index entries match and no search limit stops the search. A blank `q` is not sent.
    */
@@ -155,11 +184,17 @@ export interface PublicSearchOptions {
   publishedBefore?: Date | string;
   near?: PublicNear;
   /**
-   * Filters on fields the type marks filterable: a value is sent as `filter.<field>` (at most 128 characters); a {@link PublicRange} on a
-   * `number`, `date` or `instant` field as `filter.<field>.from` and `filter.<field>.to`; a {@link PublicSet} as `filter.<field>.in` (at most three
-   * range or set fields per search).
+   * `'include'` keeps the records with no location in a search near a place, beside those within the radius: they keep their place in
+   * the usual order and carry no `distanceMeters`. Needs `near` and `q`.
    */
-  filters?: Record<string, string | number | boolean | PublicRange | PublicSet>;
+  unlocated?: 'include';
+  /**
+   * Filters on fields the type marks filterable: a value is sent as `filter.<field>` (at most 128 characters); a {@link PublicRange} as
+   * `filter.<field>.from`, `.gt`, `.to` and `.lt`, with `filter.<field>.ne` when it also has `ne`; a {@link PublicSet} as `filter.<field>.in`; a
+   * {@link PublicExclusion} as `filter.<field>.ne` or `filter.<field>.nin` (at most five range, set or exclusion fields per search, and at
+   * most 100 filter values in all: each value, range bound and `ne` counts as one, and so does each value of a set).
+   */
+  filters?: Record<string, string | number | boolean | PublicRange | PublicSet | PublicExclusion>;
   /**
    * The id of a filterable `number`, `date` or `instant` field the type publishes; results come in that field's order, records without a
    * value last. At most 2,000 matches are put in order. If more match, or a search limit stops the search, the page carries
@@ -338,12 +373,13 @@ export function createPublicClient(options: PublicClientOptions): PublicClient {
         },
         {
           ...(requestOptions?.abortSignal ? { abortSignal: requestOptions.abortSignal } : {}),
-          // `sortBy`, `order`, `textMode`, `slop`, `stopwords`, `minSimilarity`, `minTextRelevance`, `publishedAfter` and `publishedBefore`
+          // `sortBy`, `order`, `textMode`, `slop`, `stopwords`, `minSimilarity`, `minTextRelevance`, `publishedAfter`, `publishedBefore` and `unlocated`
           // ride the raw query parameters, as the filters do: the generated request type of an older SDK does not name them
           ...(searchOptions.filters || searchOptions.sortBy !== undefined || searchOptions.order !== undefined
             || searchOptions.textMode !== undefined || searchOptions.slop !== undefined || searchOptions.stopwords !== undefined
             || searchOptions.minSimilarity !== undefined || searchOptions.minTextRelevance !== undefined
             || searchOptions.publishedAfter !== undefined || searchOptions.publishedBefore !== undefined
+            || searchOptions.unlocated !== undefined
             ? {
                 queryParams: {
                   ...(searchOptions.filters
@@ -358,6 +394,7 @@ export function createPublicClient(options: PublicClientOptions): PublicClient {
                   ...(searchOptions.minTextRelevance !== undefined ? { minTextRelevance: String(searchOptions.minTextRelevance) } : {}),
                   ...(searchOptions.publishedAfter !== undefined ? { publishedAfter: instantParam(searchOptions.publishedAfter) } : {}),
                   ...(searchOptions.publishedBefore !== undefined ? { publishedBefore: instantParam(searchOptions.publishedBefore) } : {}),
+                  ...(searchOptions.unlocated !== undefined ? { unlocated: searchOptions.unlocated } : {}),
                 },
               }
             : {}),
@@ -396,7 +433,7 @@ function setParam(field: string, values: ReadonlyArray<string> | ReadonlyArray<n
     return v;
   });
   const unique = Array.from(new Set(list));
-  if (unique.length === 0 || unique.length > 10) throw new RangeError(`The set on ${field} holds 1 to 10 values.`);
+  if (unique.length === 0 || unique.length > 25) throw new RangeError(`The set on ${field} holds 1 to 25 values.`);
   for (const s of unique) {
     if (s === '' || s.includes(',') || s.length > 128 || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s)) {
       throw new RangeError(`A value in the set on ${field} is empty, longer than 128 characters, holds a comma or a lone surrogate.`);
@@ -426,14 +463,62 @@ function compareDecimal(a: string, b: string): number {
   return negA ? -c : c;
 }
 
-/** One filter as its query parameters: a value is `filter.<field>`; a range is `filter.<field>.from` and/or `filter.<field>.to`. */
-function filterParams(field: string, value: string | number | boolean | PublicRange | PublicSet): Array<[string, string]> {
-  if (typeof value === 'object' && value !== null && 'in' in value) return [[`filter.${field}.in`, setParam(field, value.in)]];
+/** The keys a filter object may carry. */
+const FILTER_KEYS = ['from', 'to', 'gt', 'lt', 'ne', 'in', 'nin'];
+
+/**
+ * The value of an exclusion as sent: a number in the one plain-decimal spelling the server takes, a boolean as `true` or `false`, a string
+ * as given. A value the server cannot take (empty, over 128 characters, a lone surrogate, not a string, number or boolean) throws a
+ * `RangeError` before any request.
+ */
+function excludedValue(field: string, v: unknown): string {
+  if (typeof v === 'boolean') return String(v);
+  if (typeof v === 'number') {
+    const s = String(v);
+    if (!Number.isFinite(v) || !RANGE_NUMBER.test(s) || s === '-0') {
+      throw new RangeError(`The excluded value ${s} of ${field} does not print as a plain decimal with at most 15 digits on each side of the point; round it first.`);
+    }
+    return s;
+  }
+  if (typeof v !== 'string' || v === '' || v.length > 128 || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(v)) {
+    throw new RangeError(`The excluded value of ${field} is not a string of 1 to 128 characters, a number or a boolean.`);
+  }
+  return v;
+}
+
+/**
+ * One filter as its query parameters: a value is `filter.<field>`; a range is `filter.<field>.from` or `.gt` and/or `filter.<field>.to` or
+ * `.lt`, with `filter.<field>.ne` when it also leaves out one value; a set `filter.<field>.in`; an exclusion `filter.<field>.ne` or
+ * `filter.<field>.nin`.
+ */
+function filterParams(
+  field: string,
+  value: string | number | boolean | PublicRange | PublicSet | PublicExclusion,
+): Array<[string, string]> {
   if (typeof value === 'object' && value !== null) {
+    // one kind of filter per field, except a range with ne: an object that mixes others, or names a key the client does not know (a
+    // misspelt bound), would otherwise send less than it says and widen the answer. A bound, in or nin that is null or undefined is
+    // absent; an ne that is null is refused (there is no null value to exclude).
+    const v = value as Record<string, unknown>;
+    const unknown = Object.keys(v).filter((k) => v[k] !== undefined && !FILTER_KEYS.includes(k));
+    if (unknown.length > 0) throw new RangeError(`The filter on ${field} has keys the client does not know: ${unknown.join(', ')}.`);
+    const ranged = ['from', 'to', 'gt', 'lt'].some((k) => v[k] != null);
+    const kinds = ['in', 'nin'].filter((k) => v[k] != null).length + (ranged || v.ne !== undefined ? 1 : 0);
+    if (kinds > 1) throw new RangeError(`The filter on ${field} mixes in, nin, ne and a range; send one of them (only a range and ne go together).`);
+    if (v.from != null && v.gt != null) throw new RangeError(`The range on ${field} has both from and gt; send one.`);
+    if (v.to != null && v.lt != null) throw new RangeError(`The range on ${field} has both to and lt; send one.`);
+    if (v.in != null) return [[`filter.${field}.in`, setParam(field, (value as PublicSet).in)]];
+    if (v.nin != null) return [[`filter.${field}.nin`, setParam(field, v.nin as ReadonlyArray<string> | ReadonlyArray<number>)]];
+  }
+  if (typeof value === 'object' && value !== null) {
+    const r = value as PublicRange;
     const out: Array<[string, string]> = [];
-    if (value.from != null) out.push([`filter.${field}.from`, rangeBound(field, value.from)]);
-    if (value.to != null) out.push([`filter.${field}.to`, rangeBound(field, value.to)]);
-    if (out.length === 0) throw new RangeError(`The range on ${field} has neither from nor to.`);
+    if (r.from != null) out.push([`filter.${field}.from`, rangeBound(field, r.from)]);
+    if (r.gt != null) out.push([`filter.${field}.gt`, rangeBound(field, r.gt)]);
+    if (r.to != null) out.push([`filter.${field}.to`, rangeBound(field, r.to)]);
+    if (r.lt != null) out.push([`filter.${field}.lt`, rangeBound(field, r.lt)]);
+    if (out.length === 0 && r.ne === undefined) throw new RangeError(`The range on ${field} has neither from nor to.`);
+    if (r.ne !== undefined) out.push([`filter.${field}.ne`, excludedValue(field, r.ne)]);
     return out;
   }
   return [[`filter.${field}`, String(value)]];

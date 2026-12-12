@@ -13,7 +13,7 @@
 //
 // **Switching** is now a server-side operation: `setTenant(tenantId)` persists
 // the choice server-side + refreshes the JWT via
-// `authProvider.setActiveTenant()`, drops the partner-API token cache, and
+// `authProvider.setActiveTenant()`, drops the Vectros API token cache, and
 // refetches tenant-scoped queries. It's therefore async.
 //
 // **No-provider fallback:** for test ergonomics + render helpers that don't
@@ -45,7 +45,7 @@ export interface CurrentTenantContextValue {
   readonly tenant: TenantId | null;
   /**
    * Switch the active tenant: persists server-side + refreshes the JWT, drops
-   * the partner-API token cache, and refetches tenant-scoped data. Async.
+   * the Vectros API token cache, and refetches tenant-scoped data. Async.
    */
   readonly setTenant: (tenantId: TenantId) => Promise<void>;
   /** All tenants the user belongs to (empty while loading / when none). */

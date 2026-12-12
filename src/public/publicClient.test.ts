@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { createPublicClient, formatCoordinate, PUBLIC_SERVER_SECRET_HEADER, type PublicRange, type PublicSet } from './publicClient';
+import { createPublicClient, formatCoordinate, PUBLIC_SERVER_SECRET_HEADER, type PublicExclusion, type PublicRange, type PublicSet } from './publicClient';
 import { errorCodeOf, statusCodeOf } from '../lib/apiError';
 import setOrderVectors from './set-order-vectors.json';
 
@@ -302,6 +302,97 @@ describe('createPublicClient: the reads', () => {
     expect([q.has('filter.city'), q.has('filter.price')]).toEqual([false, false]);
   });
 
+  it('search sends an exclusion as filter.<field>.ne or filter.<field>.nin, the set sorted and without duplicates', async () => {
+    const r = recorder([{ body: { data: [], hasMore: false } }]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    await pub.search('event', {
+      filters: { status: { ne: 'cancelled' }, seats: { ne: 3 }, free: { ne: true }, city: { nin: ['York', 'Leeds', 'York'] }, price: { nin: [10, -2.5] } },
+    });
+    const q = (r.calls[0] as Call).url.searchParams;
+    expect([q.get('filter.status.ne'), q.get('filter.seats.ne'), q.get('filter.free.ne')]).toEqual(['cancelled', '3', 'true']);
+    expect([q.get('filter.city.nin'), q.get('filter.price.nin')]).toEqual(['Leeds,York', '-2.5,10']);
+    expect([q.has('filter.status'), q.has('filter.city'), q.has('q')]).toEqual([false, false, false]);
+  });
+
+  it('search sends exclusive bounds as filter.<field>.gt and .lt, a string range as given, and a range with ne as its bounds and ne', async () => {
+    const r = recorder([{ body: { data: [], hasMore: false } }]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    await pub.search('event', {
+      q: 'beach',
+      mode: 'text',
+      filters: {
+        price: { gt: 10, lt: 20.5 },
+        seats: { from: 1, lt: 9, ne: 4 },
+        postcode: { from: 'LS1', lt: 'LS3' },
+        day: { gt: '2026-01-01' },
+      },
+    });
+    const q = (r.calls[0] as Call).url.searchParams;
+    expect([q.get('filter.price.gt'), q.get('filter.price.lt')]).toEqual(['10', '20.5']);
+    expect([q.get('filter.seats.from'), q.get('filter.seats.lt'), q.get('filter.seats.ne')]).toEqual(['1', '9', '4']);
+    expect([q.get('filter.postcode.from'), q.get('filter.postcode.lt')]).toEqual(['LS1', 'LS3']);
+    expect(q.get('filter.day.gt')).toBe('2026-01-01');
+    expect([q.has('filter.price.from'), q.has('filter.price.to'), q.has('filter.day.lt')]).toEqual([false, false, false]);
+  });
+
+  it('search sends a set of 25 values, and refuses an exclusive bound the server would refuse before any request', async () => {
+    const r = recorder([{ body: { data: [], hasMore: false } }]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    const values = Array.from({ length: 25 }, (_, i) => i + 1);
+    await pub.search('event', { q: 'x', filters: { n: { in: values } } });
+    expect((r.calls[0] as Call).url.searchParams.get('filter.n.in')).toBe(values.join(','));
+    await expect(pub.search('event', { q: 'x', filters: { n: { gt: 1e21 } } })).rejects.toThrow(RangeError);
+    await expect(pub.search('event', { q: 'x', filters: { n: { lt: 0.1 + 0.2 } } })).rejects.toThrow(RangeError);
+    expect(r.calls).toHaveLength(1);
+  });
+
+  it('search refuses, before any request, a filter object that mixes a set, an exclusion or a range', async () => {
+    const r = recorder([]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    const mixed = [{ from: 1, nin: [2] }, { from: 1, gt: 2 }, { to: 1, lt: 2 }, { gt: 1, in: [2] }, { in: ['a'], nin: ['b'] }, { ne: 'a', nin: ['b'] }, { to: 3, in: [1] }, { in: ['a'], ne: 'b' }];
+    for (const f of mixed) {
+      await expect(pub.search('event', { q: 'x', filters: { f: f as unknown as PublicSet } }), JSON.stringify(f)).rejects.toThrow(RangeError);
+    }
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('search refuses, before any request, a filter object with a key the client does not know, and treats a null bound as absent', async () => {
+    const r = recorder([{ body: { data: [], hasMore: false } }, { body: { data: [], hasMore: false } }]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    for (const f of [{ gte: 5, ne: 3 }, { form: 1 }, { from: 1, lte: 2 }]) {
+      await expect(pub.search('event', { q: 'x', filters: { f: f as unknown as PublicRange } }), JSON.stringify(f)).rejects.toThrow(RangeError);
+    }
+    await expect(pub.search('event', { q: 'x', filters: { f: { nin: undefined, from: 1 } as unknown as PublicRange } })).resolves.toBeDefined();
+    expect((r.calls[0] as Call).url.searchParams.get('filter.f.from')).toBe('1');
+    await pub.search('event', { q: 'x', filters: { f: { from: null, gt: 1 } as unknown as PublicRange } });
+    expect((r.calls[1] as Call).url.searchParams.get('filter.f.gt')).toBe('1');
+    expect(r.calls).toHaveLength(2);
+  });
+
+  it('a key left undefined does not count as a second kind of filter', async () => {
+    const r = recorder([{ body: { data: [], hasMore: false } }]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    await pub.search('event', { q: 'x', filters: { f: { nin: ['a'], ne: undefined } as unknown as PublicExclusion } });
+    expect((r.calls[0] as Call).url.searchParams.get('filter.f.nin')).toBe('a');
+  });
+
+  it('search refuses, before any request, an exclusion the server cannot take', async () => {
+    const r = recorder([]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    for (const ex of [{ ne: '' }, { ne: 1e21 }, { ne: 0.1 + 0.2 }, { ne: null }, { ne: undefined }, { ne: 'x'.repeat(129) }, { ne: '\uD800' }, { nin: [] }, { nin: ['a,b'] }, { nin: Array.from({ length: 26 }, (_, i) => `v${String(i).padStart(2, '0')}`) }] as unknown as PublicExclusion[]) {
+      await expect(pub.search('event', { q: 'x', filters: { f: ex } }), JSON.stringify(ex)).rejects.toThrow(RangeError);
+    }
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('search sends unlocated beside near and q', async () => {
+    const r = recorder([{ body: { data: [], hasMore: false } }]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    await pub.search('event', { q: 'beach', near: { lat: 38.7223, lon: -9.1393, radius: 5000 }, unlocated: 'include' });
+    const q = (r.calls[0] as Call).url.searchParams;
+    expect([q.get('unlocated'), q.get('near.radius'), q.get('q')]).toEqual(['include', '5000', 'beach']);
+  });
+
   it('a set orders by value when every value is a plain decimal, whatever their JavaScript type, as the server does', async () => {
     const r = recorder([{ body: { data: [], hasMore: false } }]);
     const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
@@ -325,7 +416,7 @@ describe('createPublicClient: the reads', () => {
     const r = recorder([]);
     const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
     const bad: PublicSet[] = [
-      { in: [] }, { in: ['a,b'] }, { in: [''] }, { in: ['x'.repeat(129)] }, { in: Array.from({ length: 11 }, (_, i) => `v${i}`) },
+      { in: [] }, { in: ['a,b'] }, { in: [''] }, { in: ['x'.repeat(129)] }, { in: Array.from({ length: 26 }, (_, i) => `v${String(i).padStart(2, '0')}`) },
       { in: [1e21] }, { in: ['\uD800'] },
     ];
     for (const set of bad) await expect(pub.search('event', { q: 'x', filters: { f: set } })).rejects.toThrow(RangeError);

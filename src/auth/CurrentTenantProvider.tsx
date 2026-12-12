@@ -151,7 +151,7 @@ export function CurrentTenantProvider({
       if (!tenancyProvider) {
         throw new Error('CurrentTenantProvider: cannot switch tenant — no tenancyProvider supplied.');
       }
-      // Persist + refresh the JWT FIRST so the next partner-API mint (and any
+      // Persist + refresh the JWT FIRST so the next Vectros API token mint (and any
       // developer-API call) resolves under the new tenant, THEN drop the
       // per-tenant token cache, switch locally, and refetch scoped data.
       await tenancyProvider.setActiveTenant(next);
