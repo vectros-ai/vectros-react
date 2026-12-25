@@ -76,10 +76,12 @@ so they look and behave the same without copy-paste:
   Together, `status`, `errorCode` and `detail` let you choose your own copy without wrapping the runner.
 - **Public reads** — `createPublicClient({ key: 'pub_...' })` from `@vectros-ai/react/public` reads an app context's public records
   anonymously: `get(type, publicId)`, `list(type, { by: { city: 'Lisbon' } })` (one published lookup field; pass
-  `nextCursor` back as `cursor`), `listAll(...)` (every page, as an async iterable) and `search(type, { q, mode, textMode, slop, stopwords, minSimilarity, minTextRelevance, publishedAfter, publishedBefore, near, unlocated, filters, sortBy, order, offset, limit })`
+  `nextCursor` back as `cursor`), `listAll(...)` (every page, as an async iterable) and `search(type, { q, mode, textMode, slop, stopwords, stemming, highlight, minSimilarity, minTextRelevance, publishedAfter, publishedBefore, near, unlocated, filters, sortBy, order, offset, limit })`
   (`publishedAfter` and `publishedBefore` keep only the records published in that window; each takes a `Date` or a `YYYY-MM-DDTHH:MM:SS.sssZ` string, or `YYYY-MM-DDTHH:MM:SSZ` on a whole second, inclusive;
   `unlocated: 'include'` with `near` and `q` also keeps the records that have no location).
   `filters` maps a filterable field to a value, a `PublicRange` (`{ from?, to?, gt?, lt?, ne? }`; string bounds on a `string` or `enum` field in `text` search only), a `PublicSet` (`{ in }`, 1 to 25 values) or a `PublicExclusion` (`{ ne }` or `{ nin }`; a record with no value is kept). An unknown key, or `from` with `gt` (or `to` with `lt`), throws a `RangeError`. `ne`, `nin`, `gt`, `lt`, string ranges and `unlocated` need API 0.53.0.
+  `stemming: true` also matches other forms of the words of `q` (`dog` finds `dogs`) and `false` matches them as written; left out, a `text` search stems and a `hybrid` one does not.
+  `highlight: true` adds `highlights` to each result: for each text field holding a word of `q`, the matched words as `[start, end]` pairs, so `value.slice(start, end)` is the word.
   It takes only a publishable key and refuses an `sk_`, `ssk_` or `st_` credential; a server key (`pubs_...`) needs its
   `serverSecret`, is refused in a browser page, a Web Worker or a React Native app, and sends its secret only to an
   `https:` base URL (plain `http:` only to localhost). Failed reads throw the SDK's errors (read them with
@@ -168,7 +170,7 @@ app-store checklist, is [Mobile apps](https://docs.vectros.ai/guides/clients/mob
 
 ## Status
 
-Pre-1.0. The API may change between minor versions until the first stable release.
+This package follows Semantic Versioning: breaking changes come only in a new major version.
 
 ## Peer dependencies
 

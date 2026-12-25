@@ -51,6 +51,8 @@ export type { CognitoAuthProvider, CognitoAuthProviderConfig } from './providers
 export type { Auth0AuthProvider, Auth0AuthProviderConfig } from './providers/auth0';
 export type { ExpoAuthProvider, ExpoAuthProviderConfig } from './providers/expo';
 
+export { assertSessionAccount } from './sessionTenant';
+
 export {
   getVectrosApiToken,
   getVectrosResolvedScope,

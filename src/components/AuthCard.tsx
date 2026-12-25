@@ -4,7 +4,7 @@
 // All public auth flows (login, signup-accept, signup-confirm, forgot-password)
 // share the same visual frame: brand mark at top, a card with title + body
 // content, optional footer link below. Centralizing it here means:
-//   - Re-skinning a fork is a single-file change (uses BRAND.productName).
+//   - The brand mark is one prop (`brandName`).
 //   - Visual consistency across the auth surface is automatic.
 //   - A11y landmarks are uniform — `<main>` wraps the card on every page.
 // ---------------------------------------------------------------------------

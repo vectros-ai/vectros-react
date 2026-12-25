@@ -1,11 +1,8 @@
 // ---------------------------------------------------------------------------
 // MetaList / MetaRow — a semantic label/value description list.
 //
-// The "details" card on every entity-detail surface (record, document, schema,
-// signed-in identity) renders the same label/value rows. The markup was
-// copy-pasted ≥3× (the copies literally carried "mirrors RecordDetailPage's
-// MetaRow" comments). Centralizing it here gives every detail surface the same
-// responsive layout AND the correct `<dl>`/`<dt>`/`<dd>` semantics in one place.
+// For the "details" card of a record, document, schema or user: a responsive
+// layout with the correct `<dl>`/`<dt>`/`<dd>` semantics.
 //
 // Presentational and copy-agnostic: labels and values are ReactNode, supplied
 // (already localized) by the host app.

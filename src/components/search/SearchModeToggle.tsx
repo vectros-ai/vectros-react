@@ -1,11 +1,8 @@
 // ---------------------------------------------------------------------------
-// SearchModeToggle — the Hybrid/Semantic/Keyword ranking-mode control shared
-// by every reference app's hybrid-search screen.
+// SearchModeToggle — the Hybrid/Semantic/Keyword search-mode control.
 //
 // Pure presentation: the three modes map 1:1 to the Vectros search API's own
-// `mode` parameter, so there is no app-specific logic to abstract away — only
-// the MUI ToggleButtonGroup markup, hand-duplicated once already
-// (`app-vectros-ai`'s `SearchPage.tsx`, `casework-spa`'s own port of it).
+// `mode` parameter.
 //
 // Copy-agnostic, same convention as LoadingBlock/ApiErrorAlert: the host app
 // passes already-localized labels, not message ids.

@@ -1,18 +1,14 @@
 // ---------------------------------------------------------------------------
 // Auth-provider-agnostic types.
 //
-// The Admin App's UI depends on this file ONLY — never on aws-amplify, the
-// AWS SDK, or any other identity-provider package. Concrete providers
-// (CognitoAuthProvider, hypothetical Auth0AuthProvider, etc.) live in
-// src/auth/providers/ and implement the AuthProviderAdapter contract below.
+// Write your UI against these types only, never against aws-amplify or any
+// other identity-provider package. The concrete providers (CognitoAuthProvider,
+// Auth0AuthProvider, ExpoAuthProvider) live in src/auth/providers/ and
+// implement the AuthProviderAdapter contract below.
 //
-// To swap auth providers in a fork:
-//   1. Write a new class implementing AuthProviderAdapter.
-//   2. Replace the `new CognitoAuthProvider()` instantiation in main.tsx.
-//   3. Delete src/auth/providers/cognito.ts (or keep alongside if your
-//      fork supports multiple identity providers).
-//
-// Nothing else in the codebase needs to change.
+// To use another identity provider:
+//   1. Write a class implementing AuthProviderAdapter.
+//   2. Pass an instance of it to <AuthProvider provider={...}>.
 // ---------------------------------------------------------------------------
 
 /**
@@ -36,19 +32,18 @@ export type MfaMethod = 'TOTP' | 'SMS' | 'EMAIL';
 
 /**
  * A user's current MFA configuration, provider-normalized. Returned by
- * {@link AuthProviderAdapter.getMfaStatus} and rendered by the /account 2FA
- * management card.
+ * {@link EmbeddedCredentialAuth.getMfaStatus}, for a two-factor settings view.
  */
 export interface MfaStatus {
   /** Methods currently active for the user (empty = no MFA enrolled). */
   readonly enabled: ReadonlyArray<MfaMethod>;
-  /** The default method Cognito will challenge with, or null if none. */
+  /** The method the provider challenges with by default, or null if none. */
   readonly preferred: MfaMethod | null;
 }
 
 /**
  * Everything the UI needs to render a TOTP enrollment screen. Returned by
- * {@link AuthProviderAdapter.setUpTotp}. The `otpauthUri` is rendered as a QR
+ * {@link EmbeddedCredentialAuth.setUpTotp}. The `otpauthUri` is rendered as a QR
  * code; `secret` is the manual-entry fallback. NEITHER must ever leave the
  * browser (the secret is the shared TOTP key) — render the QR client-side.
  */
@@ -66,9 +61,8 @@ export interface TotpSetupDetails {
 /**
  * An opaque tenant identifier — the real platform tenant UUID.
  *
- * NOTE the deliberate move away from an earlier `'live' | 'test'` env-string
- * shim: a tenant is now identified by its platform id, and the live/test
- * distinction (where it still matters — e.g. minting an API token) is
+ * A tenant is identified by its platform id, not by `'live'` or `'test'`: that
+ * distinction (used, for example, when minting an API token) is
  * carried separately on {@link TenantMembership.tenantKind}. An account owner
  * who manages one account has exactly two memberships (its live + test tenants);
  * a user invited into several accounts has one membership per tenant they belong to.
@@ -77,7 +71,7 @@ export type TenantId = string;
 
 /**
  * A tenant the signed-in user is a member of. Returned by
- * {@link VectrosTenancyProvider.getMemberships}. The TenantSwitcher renders one
+ * {@link VectrosTenancyProvider.getMemberships}. A tenant switcher shows one
  * entry per membership; pages scope their data reads to the active one.
  *
  * Field shape mirrors the `GET /developer/memberships` response one-to-one
@@ -104,8 +98,8 @@ export interface TenantMembership {
 }
 
 /**
- * Result of {@link AuthProviderAdapter.checkUserExists}. Powers AcceptPage's
- * signUp-vs-link pivot:
+ * Result of {@link VectrosTenancyProvider.checkUserExists}. An accept-invitation page
+ * uses it to choose between sign-up and linking:
  *   - `!exists`           → first-time signup flow.
  *   - `exists && isMe`    → auto-link (the invite is for the current session).
  *   - `exists && !isMe`   → sign-out-and-retry (identity-confusion guard).
@@ -118,7 +112,7 @@ export interface UserExistsResult {
 }
 
 /**
- * Result of {@link AuthProviderAdapter.linkInvitation} — the new membership the
+ * Result of {@link VectrosTenancyProvider.linkInvitation} — the new membership the
  * invite was linked onto. `alreadyActive` is true on an idempotent replay (the
  * invite was already linked), so callers can avoid double-toasting "added!".
  */
@@ -414,9 +408,8 @@ export interface HostedRedirectAuth {
   handleRedirectCallback(): Promise<void>;
 
   /**
-   * Bind a first-time signer to a PENDING invitation, completing a
-   * Shape-1/Captive-Enterprise onboarding (no self-signup — every identity,
-   * including the first admin, arrives via an invite). Call this ONCE, from
+   * Bind a first-time signer to a PENDING invitation, for an app without
+   * self-signup, where every person arrives through an invite. Call this ONCE, from
    * the app's own accept-invite route, AFTER {@link handleRedirectCallback}
    * has already established a real session for this call to present — the
    * invite token alone proves nothing; it's the (now-authenticated) caller's
@@ -490,8 +483,8 @@ export interface VectrosTenancyProvider {
 
   /**
    * Whether an identity for `email` already exists with this provider, and
-   * whether it is the current session (`isMe`). Powers AcceptPage's
-   * signUp-vs-link pivot for sub-user invitations. MUST NOT leak existence
+   * whether it is the current session (`isMe`). An
+   * accept-invitation page uses it to choose between sign-up and linking. MUST NOT leak existence
    * via differentiated errors — return the flags, don't throw on "not found".
    */
   checkUserExists(email: string): Promise<UserExistsResult>;

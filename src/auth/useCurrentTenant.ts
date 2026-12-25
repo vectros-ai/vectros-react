@@ -1,17 +1,12 @@
 // ---------------------------------------------------------------------------
-// useCurrentTenant — current-tenant state for the admin-app.
+// useCurrentTenant — current-tenant state.
 //
-// The env-string shim ([Live, Test] hardcoded) is RETIRED.
-// Memberships now come from `authProvider.getMemberships()` (the real
-// /developer/memberships read-side) and the active tenant from the
-// `active_tenant` JWT claim (`authProvider.getActiveTenant()`), surfaced here
-// via CurrentTenantProvider. A tenant is identified by its real `TenantId`
-// (UUID); the live/test distinction lives on each membership's `tenantKind`.
+// Memberships come from the provider's `getMemberships()` and the active
+// tenant from its `getActiveTenant()`, surfaced here via
+// CurrentTenantProvider. A tenant is identified by its `TenantId` (a UUID);
+// the live/test distinction is each membership's `tenantKind`.
 //
-// The TenantSwitcher UI + this hook's role are unchanged in spirit — only the
-// data source + the identifier type (TenantEnv → TenantId) changed.
-//
-// **Switching** is now a server-side operation: `setTenant(tenantId)` persists
+// **Switching** is a server-side operation: `setTenant(tenantId)` persists
 // the choice server-side + refreshes the JWT via
 // `authProvider.setActiveTenant()`, drops the Vectros API token cache, and
 // refetches tenant-scoped queries. It's therefore async.

@@ -1,17 +1,10 @@
 // ---------------------------------------------------------------------------
 // SearchResultCard — one hit in a hybrid-search results list.
 //
-// Promoted from `app-vectros-ai`'s `SearchPage.tsx` (its `ResultCard`), the
-// SDK-typed result shape (`Awaited<ReturnType<Search['content']>>`'s
-// `results[number]`) is identical across reference apps — it's the platform's
-// own `search.content()` response, not something an app invents — so the
-// layout below (source-type chip, title/link, snippet, similarity badge,
-// date) is genuinely app-agnostic. What is NOT promoted, deliberately: routing
-// a result to its detail page (each app's own routes), resolving a folder/org
-// name from an id (each app's own data), and the query mechanics that produce
-// a `SearchResultCardProps` in the first place (each app's own
-// `vectrosApiClient` wiring) — those stay app-local. The host resolves a raw
-// SDK result item into this component's flat, presentational props.
+// Presentational: it shows the source type, title or link, snippet, score badge
+// and date of one result of the SDK's `search.content()`. The host app maps the
+// SDK result to these flat props, and decides the link to the detail page and
+// any folder or organization name.
 //
 // Copy-agnostic, same convention as LoadingBlock/ApiErrorAlert: the host app
 // passes already-localized strings, not message ids.

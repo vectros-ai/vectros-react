@@ -3,10 +3,7 @@
 //
 // The standard "this surface is fetching" affordance: a horizontally centered
 // MUI CircularProgress with the accessible label baked in (a bare spinner is
-// invisible to assistive technology). Extracted because the same flex-centered
-// `<Box><CircularProgress aria-label=…/></Box>` block was hand-rolled on ~11
-// surfaces in the reference apps; centralizing it guarantees every loading
-// state is labeled and visually consistent.
+// invisible to assistive technology).
 //
 // Copy-agnostic: the host app passes an already-localized `label` string.
 // ---------------------------------------------------------------------------

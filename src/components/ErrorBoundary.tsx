@@ -1,22 +1,18 @@
 // ---------------------------------------------------------------------------
 // Top-level error boundary.
 //
-// React's error boundaries catch render-phase exceptions and event-handler
-// exceptions that bubble. They DO NOT catch async/Promise rejections
-// (`window.addEventListener('unhandledrejection', ...)` covers those) nor
-// errors inside event handlers that don't bubble. So this is necessary but
-// not sufficient — we also install global handlers in main.tsx.
+// React's error boundaries catch exceptions thrown while rendering, in
+// lifecycle methods and in constructors. They DO NOT catch exceptions thrown
+// in event handlers, nor async/Promise rejections, so also add global `error`
+// and `unhandledrejection` listeners to your app if you report errors.
 //
-// In production we surface a recovery action ("Reload") rather than a
-// developer-style stack trace. The error is logged to console.error so
-// CloudWatch RUM (if/when wired) captures it, but never rendered to the
-// user — leaking internals is a real-world risk for admin UIs.
+// The fallback shows a recovery action ("Reload"), never the error itself.
+// The error is logged with console.error, where a monitoring tool can
+// capture it.
 //
-// i18n note: ErrorBoundary lives OUTSIDE IntlProvider in the tree (see
-// main.tsx) so that a failure inside react-intl itself still surfaces a
-// readable message. Copy here is intentionally hardcoded English + BRAND
-// interpolation — DO NOT route through react-intl, even if all other
-// admin-app strings do.
+// i18n note: place ErrorBoundary OUTSIDE IntlProvider, so that a failure
+// inside react-intl itself still shows a readable message. Its copy is
+// fixed English for the same reason.
 // ---------------------------------------------------------------------------
 
 import { Component } from 'react';
@@ -45,9 +41,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
-    // Single sink for render-phase errors. console.error is the contract
-    // CloudWatch RUM / Sentry-style monitoring hooks into. We deliberately
-    // do NOT render the message — users should not see internal details.
+    // Single sink for render-phase errors: monitoring tools hook into
+    // console.error. The message is deliberately NOT rendered — users should
+    // not see internal details.
     console.error('Render error', error, info.componentStack);
   }
 

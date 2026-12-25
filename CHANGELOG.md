@@ -3,6 +3,30 @@
 All notable changes to `@vectros-ai/react` are documented here.
 This project adheres to [Semantic Versioning](https://semver.org).
 
+## 1.0.0 — 2026-12-24
+
+### Added
+
+- **`search` takes `stemming`.** `true` also matches other forms of a word (`dog` finds `dogs`); `false` matches words as written. Left
+  out, it is on in a `text` search and off in a `hybrid` one. It needs `q` and is refused in a `semantic` search.
+- **`search` takes `highlight`.** With `highlight: true`, each result carries `highlights`: for each text field that holds a word of `q`,
+  the matched words as `[start, end]` pairs, where `value.slice(start, end)` is the word. It needs `q` and is refused in a
+  `semantic` search.
+- **`assertSessionAccount(sessionTenant, tenantId, memberships)`** throws when an ID token acts in another account than the tenant you
+  ask for.
+- A `PartnerApiTokenMinter` may return `tenantId`, the tenant the token acts in.
+
+### Changed
+
+- **Built and tested against SDK 1.0.0.** The SDK stays a peer dependency (`>=0.9.0`).
+
+### Fixed
+
+- A token for another tenant than the one asked for is refused and not cached, and `CurrentTenantProvider` then shows the tenant the
+  session is in.
+- `mintPartnerApiToken` and `listAppContexts` reject a tenant that is not among the user's memberships; they used `live` before. An
+  empty membership list is no longer kept.
+
 ## 0.21.0 — 2026-12-11
 
 ### Breaking changes

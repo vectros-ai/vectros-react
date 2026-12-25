@@ -3,18 +3,18 @@
 //
 // Loads the real membership set + active tenant from the auth adapter (via
 // useAuth, so it stays provider-agnostic) and owns the tenant-switch
-// orchestration. Lives in its own file (split from useCurrentTenant.ts) per the
-// admin-app convention — matches AuthProvider.tsx + useAuth.ts.
+// orchestration. The hook is in useCurrentTenant.ts.
 //
 // Sits inside <AuthProvider> (needs useAuth) AND <QueryClientProvider> (needs
-// the query client to refetch tenant-scoped data on switch) — see main.tsx.
+// the query client to refetch tenant-scoped data on switch).
 // ---------------------------------------------------------------------------
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { useAuth } from './useAuth';
+import { onSessionTenantReported } from './sessionTenant';
 import { clearVectrosApiTokenCache } from './vectrosApiTokenCache';
 import { CurrentTenantContext } from './useCurrentTenant';
 import type { CurrentTenantContextValue } from './useCurrentTenant';
@@ -89,6 +89,14 @@ export function CurrentTenantProvider({
   // Loading only when we actually have to fetch (not when seeded for tests).
   const [loading, setLoading] = useState<boolean>(!seeded);
 
+  // Switches chosen in this tab: how many were started, and how many are under way.
+  const switches = useRef(0);
+  const switching = useRef(0);
+  const shownTenant = useRef<TenantId | null>(tenant);
+  useEffect(() => {
+    shownTenant.current = tenant;
+  }, [tenant]);
+
   // Identity of the signed-in user; the membership load keys on this so it
   // RE-RUNS when the user signs in (see the effect below).
   const userSub = user?.sub ?? null;
@@ -146,6 +154,56 @@ export function CurrentTenantProvider({
     };
   }, [seeded, userSub, tenancyProvider]);
 
+  // A switch in another tab or on another device moves this tab's session. When
+  // a token or a request is refused because of that, show the tenant the session
+  // is in now. This only ever FOLLOWS the session, it never stores a choice, so
+  // two tabs cannot send each other back and forth. `followed` counts the moves.
+  const [followed, setFollowed] = useState(0);
+  useEffect(() => {
+    if (seeded || !tenancyProvider) return;
+    let cancelled = false;
+    let goingTo: TenantId | null = null;
+    const follow = async (): Promise<void> => {
+      if (switching.current > 0) return;
+      const switchesBefore = switches.current;
+      // A switch chosen here since then is what counts.
+      const overtaken = (): boolean => cancelled || switches.current !== switchesBefore;
+      const active = await tenancyProvider.getActiveTenant();
+      if (overtaken() || !active || active === shownTenant.current || active === goingTo) return;
+      goingTo = active;
+      try {
+        const list = await tenancyProvider.getMemberships();
+        if (overtaken() || goingTo !== active) return;
+        const next = list.find((m) => m.tenantId === active);
+        const current = list.find((m) => m.tenantId === shownTenant.current);
+        // An owner's session reaches both tenants of the account, so the page stays.
+        const stillReached =
+          next?.role === 'OWNER' &&
+          current?.role === 'OWNER' &&
+          next.partnerId !== '' &&
+          next.partnerId === current.partnerId;
+        if (!next || stillReached) return;
+        clearVectrosApiTokenCache();
+        shownTenant.current = active;
+        setMemberships(list);
+        setTenantState(active);
+        setFollowed((n) => n + 1);
+      } finally {
+        if (goingTo === active) goingTo = null;
+      }
+    };
+    const unsubscribe = onSessionTenantReported(() => void follow().catch(() => undefined));
+    return (): void => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [seeded, userSub, tenancyProvider]);
+
+  // Refetch after a move, once the new tenant is on screen.
+  useEffect(() => {
+    if (followed > 0) void queryClient.invalidateQueries();
+  }, [followed, queryClient]);
+
   const setTenant = useCallback(
     async (next: TenantId): Promise<void> => {
       if (!tenancyProvider) {
@@ -154,7 +212,14 @@ export function CurrentTenantProvider({
       // Persist + refresh the JWT FIRST so the next Vectros API token mint (and any
       // developer-API call) resolves under the new tenant, THEN drop the
       // per-tenant token cache, switch locally, and refetch scoped data.
-      await tenancyProvider.setActiveTenant(next);
+      switches.current += 1;
+      switching.current += 1;
+      try {
+        await tenancyProvider.setActiveTenant(next);
+        shownTenant.current = next;
+      } finally {
+        switching.current -= 1;
+      }
       clearVectrosApiTokenCache();
       setTenantState(next);
       await queryClient.invalidateQueries();

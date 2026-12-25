@@ -2,10 +2,6 @@
 // authErrorToMessage — single shared translator from auth-layer errors to
 // user-facing message strings.
 //
-// Replaces the 4-way duplication of `errorToMessage` that existed in
-// LoginPage / AcceptPage / ConfirmPage / ForgotPasswordPage after each page
-// was migrated individually to react-intl; this consolidation is the cleanup.
-//
 // **Contract:**
 //   - Provider-agnostic: pages dispatch on `AuthError.code` (the normalized
 //     AuthErrorCode) — NEVER on provider-native error names.

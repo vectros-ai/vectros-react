@@ -4,7 +4,7 @@
 // reports edits via `onChange(field, input)`; the host coerces + writes the
 // value back through its own source of truth (e.g. a raw-JSON editor).
 //
-// Field types it renders: string · number · boolean · date · enum. Complex
+// Field types it renders: string · number · boolean · date · instant · enum. Complex
 // types (array/object/relationship) and schema-undescribed ("unstructured")
 // keys are not editable here — they're listed as a hint to use a raw view,
 // so no payload data is ever silently un-editable.

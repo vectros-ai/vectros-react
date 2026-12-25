@@ -10,10 +10,6 @@
 //   <ScopeGate action="users:r">
 //     <NavLink to="/members">Members</NavLink>
 //   </ScopeGate>
-//
-// Lives in its own file (vs. inline in useScopeGate.ts) per the admin-app
-// convention: hooks and components are split for react-refresh HMR
-// cleanliness + unambiguous barrel re-exports.
 // ---------------------------------------------------------------------------
 
 import type { ReactNode } from 'react';

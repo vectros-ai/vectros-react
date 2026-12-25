@@ -27,7 +27,7 @@
 // CognitoAuthProvider.mintPartnerApiToken — deliberately NOT part of any of
 // the four shared interfaces. They're the Vectros-specific bridge: the host
 // app wires mintPartnerApiToken into the shared token cache via
-// setPartnerApiTokenMinter (main.tsx, same seam Cognito uses), and an
+// setPartnerApiTokenMinter (the same seam Cognito uses), and an
 // accept-invitation page calls exchangeToken({ inviteToken }) directly for
 // the one-time first exchange.
 // ---------------------------------------------------------------------------
@@ -298,12 +298,11 @@ export class Auth0AuthProvider implements AuthProviderAdapter, HostedRedirectAut
    * the issuer serves exactly one, the common case, which this field's
    * addition doesn't change.
    *
-   * **An issuer registered without `restrictedToDomain` refuses the exchange until it is verified (Vectros
-   * 0.45.0 and later).** Such an issuer starts as `pending_verification` and the
+   * **An issuer registered without `restrictedToDomain` refuses the exchange until it is
+   * verified.** Such an issuer starts as `pending_verification` and the
    * endpoint answers `404` for it, the same answer as for an unknown issuer, so the failure reaches this
    * app only as the generic `Token exchange failed: 404 ...`. Verify the issuer (`vectros issuers verify`,
-   * `@vectros-ai/cli` 0.23.0 or later) before expecting sign-ins. An issuer registered before 0.45.0 is
-   * already active and is unaffected.
+   * `@vectros-ai/cli` 0.23.0 or later) before expecting sign-ins.
    *
    * **One bounded retry on a 403 — but NOT when `inviteToken` is set.** The exchange endpoint
    * deliberately returns the SAME generic `403 invalid_grant` for several distinct server-side
@@ -331,9 +330,7 @@ export class Auth0AuthProvider implements AuthProviderAdapter, HostedRedirectAut
    * is present (an invite attempt either succeeds or fails as an invite — it never falls through to
    * self-signup, by the endpoint's own documented contract). So a 403 with `inviteToken` set is
    * never this race — it's a real invite-bind rejection (bad/expired/already-used token), and
-   * retrying it only doubles load on that endpoint for zero benefit, which matters most during the
-   * exact incident/misconfiguration window when it's least wanted (`TokenExchangeFunction` has no
-   * rate limiter of its own — see its own CFN comment). `signupType`, by contrast, does NOT gate the
+   * retrying it only doubles load on that endpoint for zero benefit. `signupType`, by contrast, does NOT gate the
    * self-signup path at all (the server resolves the tenant's sole policy whether or not the client
    * names it) — an explicit self-signup page passing `signupType` hits the identical race an
    * ordinary cache-driven re-mint does, so it stays covered by the retry.
@@ -379,7 +376,7 @@ export class Auth0AuthProvider implements AuthProviderAdapter, HostedRedirectAut
    * (and ignores) `tenantId`: unlike Cognito's multi-tenant mint, Auth0's
    * exchange resolves the target TENANT entirely server-side from the
    * registered issuer — there is nothing for the caller to select there.
-   * `contextId` IS forwarded (0.40.0): when the issuer is registered against
+   * `contextId` IS forwarded: when the issuer is registered against
    * more than one app context, this is how the cache's per-(tenant, context)
    * mint disambiguates which one to target. Omitted/undefined when the
    * issuer serves exactly one.

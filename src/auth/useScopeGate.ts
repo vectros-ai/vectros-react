@@ -40,10 +40,7 @@
 // (the TenantSwitcher-controlled tenant) by default; an optional
 // `tenantOverride: TenantId` checks a specific tenant instead.
 //
-// **File split rationale:** the `<ScopeGate>` component is in
-// `./ScopeGate.tsx`. Hooks and components live in separate files per the
-// admin-app convention (matches useAuth.ts + AuthProvider.tsx) — keeps
-// react-refresh HMR clean and the auth barrel's re-exports unambiguous.
+// The `<ScopeGate>` component is in `./ScopeGate.tsx`.
 // ---------------------------------------------------------------------------
 
 import { useEffect, useState } from 'react';

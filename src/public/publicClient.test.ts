@@ -222,6 +222,82 @@ describe('createPublicClient: the reads', () => {
     expect([plain.has('textMode'), plain.has('slop'), plain.has('stopwords')]).toEqual([false, false, false]);
   });
 
+  it('search sends stemming as true or false, and no stemming when it is not set', async () => {
+    const r = recorder([
+      { body: { data: [], hasMore: false } },
+      { body: { data: [], hasMore: false } },
+      { body: { data: [], hasMore: false } },
+    ]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    await pub.search('event', { q: 'dog', mode: 'hybrid', stemming: true });
+    const on = (r.calls[0] as Call).url.searchParams;
+    expect([on.get('q'), on.get('mode'), on.getAll('stemming')]).toEqual(['dog', 'hybrid', ['true']]);
+    await pub.search('event', { q: 'dogs', mode: 'text', stemming: false });
+    expect((r.calls[1] as Call).url.searchParams.getAll('stemming')).toEqual(['false']);
+    await pub.search('event', { q: 'dog' });
+    expect((r.calls[2] as Call).url.searchParams.has('stemming')).toBe(false);
+  });
+
+  it('search sends stemming beside the other raw options, and none when only the others are set', async () => {
+    const r = recorder([
+      { body: { data: [], hasMore: false } },
+      { body: { data: [], hasMore: false } },
+    ]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    await pub.search('event', { q: 'dog', stopwords: 'none', textMode: 'and', stemming: true });
+    const both = (r.calls[0] as Call).url.searchParams;
+    expect([both.get('stopwords'), both.get('textMode'), both.get('stemming')]).toEqual(['none', 'and', 'true']);
+    await pub.search('event', { q: 'dog', stopwords: 'none' });
+    const others = (r.calls[1] as Call).url.searchParams;
+    expect([others.get('stopwords'), others.has('stemming')]).toEqual(['none', false]);
+  });
+
+  it('search refuses a stemming that is not a boolean before any request, rather than sending it by truthiness', async () => {
+    const r = recorder([]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    for (const bad of ['false', 'true', 1, 0, null]) {
+      await expect(pub.search('event', { q: 'dog', stemming: bad as unknown as boolean })).rejects.toThrow(TypeError);
+    }
+    expect(r.calls).toEqual([]);
+  });
+
+  it('search sends highlight as true or false, and no highlight when it is not set', async () => {
+    const r = recorder([
+      { body: { data: [], hasMore: false } },
+      { body: { data: [], hasMore: false } },
+      { body: { data: [], hasMore: false } },
+    ]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    await pub.search('event', { q: 'beach', highlight: true });
+    expect((r.calls[0] as Call).url.searchParams.getAll('highlight')).toEqual(['true']);
+    await pub.search('event', { q: 'beach', highlight: false, stemming: true });
+    const both = (r.calls[1] as Call).url.searchParams;
+    expect([both.getAll('highlight'), both.get('stemming')]).toEqual([['false'], 'true']);
+    await pub.search('event', { q: 'beach' });
+    expect((r.calls[2] as Call).url.searchParams.has('highlight')).toBe(false);
+  });
+
+  it('search refuses a highlight that is not a boolean before any request, rather than sending it by truthiness', async () => {
+    const r = recorder([]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    for (const bad of ['false', 'true', 1, 0, null]) {
+      await expect(pub.search('event', { q: 'beach', highlight: bad as unknown as boolean })).rejects.toThrow(TypeError);
+    }
+    expect(r.calls).toEqual([]);
+  });
+
+  it('search returns each result\'s highlights as served, and none when the server sends none', async () => {
+    const highlights = { title: [[2, 7]] };
+    const r = recorder([
+      { body: { data: [{ ...REC, highlights }, { ...REC, highlights: {} }, REC], hasMore: false } },
+    ]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });
+    const page = await pub.search('event', { q: 'beach', highlight: true });
+    expect(page.data[0]?.highlights).toEqual(highlights);
+    expect(page.data[1]?.highlights).toEqual({});
+    expect(page.data[2] && 'highlights' in page.data[2]).toBe(false);
+  });
+
   it('search sends minSimilarity and minTextRelevance as query parameters, and neither when they are not set', async () => {
     const r = recorder([{ body: { data: [], hasMore: false } }, { body: { data: [], hasMore: false } }]);
     const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch });

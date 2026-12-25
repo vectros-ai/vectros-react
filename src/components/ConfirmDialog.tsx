@@ -1,15 +1,14 @@
 // ---------------------------------------------------------------------------
 // ConfirmDialog — a modal "are you sure?" confirmation.
 //
-// The destructive-action confirmation (delete record / delete document / delete
-// folder) was hand-rolled ≥3× with subtly different a11y wiring. This primitive
-// centralizes the things that are easy to get wrong each time:
+// For a destructive action such as a delete. It handles the things that are
+// easy to get wrong:
 //   - `aria-labelledby` linked to the title (a generated, collision-free id),
 //   - the close handler is blocked while the action is pending (no dismiss
 //     mid-mutation), and the cancel button disables to match,
 //   - the confirm button shows a spinner + `aria-busy` while pending,
 //   - a failure message renders INSIDE the dialog (so it isn't occluded by the
-//     still-open modal — the bug this primitive exists to prevent), with
+//     still-open modal), with
 //     `role="alert"` so it is announced.
 //
 // Copy-agnostic: title/body/labels/error are ReactNode supplied (localized) by

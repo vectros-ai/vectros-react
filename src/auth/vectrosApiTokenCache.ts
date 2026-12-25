@@ -8,9 +8,8 @@
 //
 // **Why a (tenant, context) key.** The st_* token carries both a `tenant_id`
 // and a `context_id` claim; data calls resolve to (tenant, context)
-// from the token, unspoofably. admin-app (control plane) only varies the tenant
-// — it passes no contextId, so its bearers key on tenant alone. app.vectros.ai
-// (data plane) is single-tenant-at-a-time but multi-context: its context
+// from the token, unspoofably. An app that only varies the tenant passes no
+// contextId, so its bearers key on tenant alone. An app with a context
 // switcher mints a distinct bearer per contextId, so the cache holds one slot
 // per (tenant, context) pair. Keeping the contextId optional makes the tenant-
 // only callers (and their minters) work unchanged.
@@ -63,6 +62,7 @@
 // ---------------------------------------------------------------------------
 
 import { AuthError } from './errors';
+import { assertMintedTenant, SessionTenantMismatchError } from './sessionTenant';
 import type { TenantId } from './types';
 
 /**
@@ -159,17 +159,20 @@ function delay(ms: number): Promise<void> {
 /**
  * Mints a Vectros API bearer scoped to `tenantId` and (optionally) `contextId`,
  * returning the raw token + its expiry (epoch ms). When `contextId` is omitted
- * the mint targets the caller's default/derived context (admin-app's behavior);
+ * the mint targets the caller's default/derived context (what an app without a context switcher wants);
  * when supplied, the minted token's `context_id` claim is that context (the
  * data-plane context switcher). The Vectros reference impl is
  * `CognitoAuthProvider.mintPartnerApiToken`; a fork supplies its own. Injected
  * via {@link setPartnerApiTokenMinter}.
  *
  * `resolvedScope` is OPTIONAL on this type — a fork's own minter that
- * hasn't wired it yet still compiles and still mints working bearers; it just
- * gets an empty scope out of {@link getVectrosResolvedScope} until it does
- * (same "degrade to empty, never throw" contract the old client-side decode
- * had). Both reference providers (`auth0.ts`, `cognito.ts`) always supply it.
+ * doesn't supply it still compiles and still mints working bearers;
+ * {@link getVectrosResolvedScope} then resolves to `null`. The providers in
+ * this package (Cognito, Auth0, Expo) always supply it.
+ *
+ * `tenantId` is OPTIONAL too: the tenant the token really acts in, when the
+ * server says so. A token for another tenant than the one asked for is refused
+ * and never cached.
  */
 export type PartnerApiTokenMinter = (
   tenantId: TenantId,
@@ -178,6 +181,7 @@ export type PartnerApiTokenMinter = (
   readonly token: string;
   readonly expiresAtMs: number;
   readonly resolvedScope?: PartnerApiResolvedScope;
+  readonly tenantId?: TenantId | undefined;
 }>;
 
 /**
@@ -232,9 +236,8 @@ let assumer: PartnerApiTokenAssumer | null = null;
  * `|` separator can't appear in a tenantId (`tnt_<uuid>`), a validated
  * contextId, or a validated namespace/value (the API's identifier grammar), so
  * the join is unambiguous. A missing contextId collapses to the tenant-only
- * slot key (`<tenantId>|`), which is what admin-app's tenant-only callers use;
- * a missing override collapses to the plain (tenant, context) slot, unchanged
- * from before the override axis existed.
+ * slot key (`<tenantId>|`), which is what tenant-only callers use;
+ * a missing override collapses to the plain (tenant, context) slot.
  */
 function slotKey(tenantId: TenantId, contextId?: string, override?: VectrosIdentityOverride): string {
   const base = `${tenantId}|${contextId ?? ''}`;
@@ -255,7 +258,7 @@ export function setPartnerApiTokenMinter(source: PartnerApiTokenMinter): void {
  * identity-assumed one (`POST /v1/auth/token/assume`). Only required by apps
  * that actually pass an {@link VectrosIdentityOverride} to
  * {@link getVectrosApiToken} — omit it entirely for a tenant/context-only app
- * (admin-app's shape) and the override branch is simply never reached.
+ * and the override branch is simply never reached.
  */
 export function setPartnerApiTokenAssumer(source: PartnerApiTokenAssumer): void {
   assumer = source;
@@ -264,12 +267,12 @@ export function setPartnerApiTokenAssumer(source: PartnerApiTokenAssumer): void 
 /**
  * Get a Vectros API st_* bearer for `(tenantId, contextId)`, minting a fresh one
  * if the cached value is absent or near expiry. `contextId` is optional — omit
- * it for the tenant-default context (admin-app), supply it for a specific
- * data-plane context (app.vectros.ai's switcher). Returns the raw token string —
+ * it for the tenant-default context, supply it for a specific
+ * app context. Returns the raw token string —
  * callers (the axios interceptor) attach it as `Authorization: Bearer`.
  *
  * `identityOverride` is optional — omit it for the plain (tenant, context)
- * bearer (unchanged from before the override axis existed). Supply
+ * bearer. Supply
  * `{ namespace, value }` to instead get a bearer with that namespace assumed
  * to that value (`POST /v1/auth/token/assume`, for a multi-org practitioner
  * choosing which org to act as) — this slot is cached SEPARATELY from the base
@@ -335,6 +338,7 @@ export function getVectrosApiToken(
     readonly token: string;
     readonly expiresAtMs: number;
     readonly resolvedScope?: PartnerApiResolvedScope;
+    readonly tenantId?: TenantId | undefined;
   }> => {
     if (!identityOverride) {
       if (!minter) {
@@ -386,6 +390,7 @@ export function getVectrosApiToken(
         readonly token: string;
         readonly expiresAtMs: number;
         readonly resolvedScope?: PartnerApiResolvedScope;
+        readonly tenantId?: TenantId | undefined;
       };
       try {
         result = await fetchFresh();
@@ -407,7 +412,9 @@ export function getVectrosApiToken(
         ) {
           limitedUntilMs.set(key, Date.now() + Math.min(firstErr.retryAfterSeconds * 1000, MAX_LIMIT_COOLDOWN_MS));
         }
-        if (stillUnconfigured || rateLimited || cacheGeneration !== generationAtStart) {
+        // Nor a session that is in another tenant: it stays there until someone switches.
+        const otherTenant = firstErr instanceof SessionTenantMismatchError;
+        if (stillUnconfigured || rateLimited || otherTenant || cacheGeneration !== generationAtStart) {
           throw firstErr;
         }
         await delay(SHARED_MINT_RETRY_DELAY_MS);
@@ -424,13 +431,14 @@ export function getVectrosApiToken(
       if (cacheGeneration !== generationAtStart) {
         throw new Error('Session cleared during Vectros API token mint; discarding result.');
       }
+      assertMintedTenant(tenantId, result.tenantId);
 
       cachedTokens.set(key, token);
       cachedExpiriesMs.set(key, expiresAtMs);
       limitedUntilMs.delete(key);
       // A minter that hasn't wired resolvedScope yet (see PartnerApiTokenMinter's
-      // own doc) leaves this slot unset — getVectrosResolvedScope degrades that
-      // to an empty scope, never a stale/mismatched one. That degraded state is
+      // own doc) leaves this slot unset — getVectrosResolvedScope resolves that
+      // to `null`, never a stale/mismatched one. That degraded state is
       // otherwise indistinguishable from a legitimately unprivileged session (a
       // real backend response with an empty allowedActions/identity looks the
       // same on this side) — warn so a mint that quietly stopped carrying
@@ -464,8 +472,7 @@ export function getVectrosApiToken(
 /**
  * Get the resolved `allowedActions`/`identity` for the SAME `(tenantId,
  * contextId, identityOverride)` slot {@link getVectrosApiToken} mints —
- * `useScopeGate`'s own source, replacing the old client-side JWT/compressed-
- * `scope`-claim decode.
+ * `useScopeGate`'s own source.
  *
  * Delegates entirely to {@link getVectrosApiToken} for the mint/cache-hit/
  * coalescing/retry/generation-defense machinery (never re-implemented here),

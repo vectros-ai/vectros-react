@@ -2,30 +2,19 @@
 // PasswordField — shared password input with visibility toggle, CapsLock
 // indicator, and optional strength meter.
 //
-// **Why this component exists.** The admin-app has 5 raw `<TextField
-// type="password">` usages across LoginPage + AcceptPage + ForgotPasswordPage
-// — every one carrying the same accessibility-correct visibility toggle +
-// CapsLock-detection-on-focus + (for new-password fields) strength-meter
-// boilerplate would copy-paste a moderate amount of code AND drift over
-// time as bugs are fixed in only one site. One component encapsulates the
-// invariants once.
-//
-// **Reference-app discipline.** Forks of the reference apps see this as the "good
-// default" for password UX in 2026 — visibility toggle is a modern user
-// expectation, CapsLock indication prevents a real category of "why doesn't
-// my password work?" support tickets, and strength meters on new-password
-// fields nudge users away from "Password1!"-class choices without
-// gate-blocking them on submit (Cognito's password policy is the actual
-// gate). Shipping a custom raw `<TextField type="password">` instead would
-// fail the public-reference-app test.
+// **Why use it over a raw `<TextField type="password">`.** The visibility
+// toggle, the CapsLock indication and the strength meter come with the right
+// accessibility behavior. The meter guides a user toward a stronger password
+// and never blocks the submit: your identity provider's password policy is
+// the actual gate.
 //
 // **Bundle-size discipline.** The strength meter relies on zxcvbn-ts whose
 // English language pack ships a ~150KB-gzipped dictionary. We lazy-load
 // the meter via React.lazy so:
-//   - LoginPage (showStrengthMeter={false}) NEVER imports the dictionary —
+//   - A sign-in page (showStrengthMeter={false}) NEVER imports the dictionary —
 //     React.lazy's loader is only invoked at render time when the meter
 //     actually shows up.
-//   - AcceptPage + ForgotPasswordPage (showStrengthMeter={true}) pull the
+//   - A page that sets a new password (showStrengthMeter={true}) pulls the
 //     chunk on demand, after the form is rendered and the user starts
 //     typing. First-paint stays fast.
 //

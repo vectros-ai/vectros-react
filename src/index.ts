@@ -2,12 +2,10 @@
 // @vectros-ai/react — public barrel.
 //
 // The shared React toolkit for Vectros reference apps: a provider-agnostic
-// auth adapter (`AuthProviderAdapter`) with a Cognito reference implementation,
+// auth adapter (`AuthProviderAdapter`; the Cognito, Auth0 and Expo implementations
+// are separate entry points),
 // the Vectros API token cache (keyed per tenant + context), MFA enrollment,
 // the auth/layout UI primitives, and schema-driven record form/list rendering.
-//
-// More surface (UI primitives, IntlProvider, switchers) is re-exported here as
-// each module lands during the admin-app extraction.
 // ---------------------------------------------------------------------------
 
 // The headless half (auth, token cache, inference, schema logic, i18n). It is

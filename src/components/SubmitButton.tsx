@@ -2,10 +2,7 @@
 // SubmitButton — a MUI Button that reflects an in-flight mutation.
 //
 // When `pending` is true it shows a leading spinner, disables itself, and sets
-// `aria-busy` so assistive technology announces the in-progress state. Extracted
-// because the exact `startIcon={pending ? <CircularProgress size={16}/> : …}`
-// + `disabled` pattern was repeated on every dialog/form submit button (~6
-// sites); centralizing it makes the busy a11y semantics uniform.
+// `aria-busy` so assistive technology announces the in-progress state.
 //
 // Forwards all MUI ButtonProps, so callers keep full control of variant/color/
 // type/onClick. `pending` composes with an explicit `disabled`.

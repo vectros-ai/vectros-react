@@ -1,14 +1,11 @@
 // ---------------------------------------------------------------------------
 // CognitoAuthProvider — AWS Cognito implementation of AuthProviderAdapter.
 //
-// This is the ONLY file that imports from `aws-amplify`. The rest of the
-// codebase sees only the AuthProviderAdapter interface from ../types.
+// This entry point is the only part of the package that imports from
+// `aws-amplify`. The rest sees only the interfaces from ../types.
 //
-// To swap auth providers in a fork:
-//   1. Write a sibling file in this directory (e.g. auth0.ts) implementing
-//      AuthProviderAdapter against your provider's SDK.
-//   2. Update the `new CognitoAuthProvider()` line in src/main.tsx.
-//   3. (Optional) Delete this file.
+// To use another identity provider, write a class implementing
+// AuthProviderAdapter against its SDK and pass it to <AuthProvider>.
 //
 // Mapping notes for porting this pattern:
 //   - Cognito requires the `custom:<key>` prefix for app-defined attributes.
@@ -48,6 +45,12 @@ import {
 import { decodeJwt } from 'jose';
 
 import { AuthError } from '../errors';
+import {
+  assertMintedTenant,
+  assertSessionAccount,
+  isForeignTenant,
+  reportSessionTenant,
+} from '../sessionTenant';
 import type { PartnerApiResolvedScope } from '../vectrosApiTokenCache';
 import { parseResolvedScope } from '../vectrosApiTokenCache';
 import type {
@@ -100,6 +103,27 @@ interface AppContextWire {
   readonly contextId?: string;
   readonly name?: string;
   readonly status?: string;
+}
+
+/** A minted Vectros API bearer. `tenantId` is the tenant it acts in, when the server names it. */
+interface MintedToken {
+  readonly token: string;
+  readonly expiresAtMs: number;
+  readonly resolvedScope: PartnerApiResolvedScope;
+  readonly tenantId?: TenantId | undefined;
+}
+
+/** The `active_tenant` claim of an ID token, or null when it has none. */
+function activeTenantOf(idToken: string): TenantId | null {
+  try {
+    // decodeJwt does NOT verify — intentional. This is our own session token,
+    // already validated by Amplify; we only read a claim from it.
+    const tenant = decodeJwt(idToken)['active_tenant'];
+    return typeof tenant === 'string' && tenant.length > 0 ? tenant : null;
+  } catch {
+    // Malformed token (shouldn't happen for our own session).
+    return null;
+  }
 }
 
 /**
@@ -409,18 +433,7 @@ export class CognitoAuthProvider
 
   async getActiveTenant(): Promise<TenantId | null> {
     const idToken = await this.getIdToken();
-    if (!idToken) return null;
-    try {
-      // decodeJwt does NOT verify — intentional. This is our own session
-      // token, already validated by Amplify; we only read a claim from it.
-      const claims = decodeJwt(idToken);
-      const tenant = claims['active_tenant'];
-      return typeof tenant === 'string' && tenant.length > 0 ? tenant : null;
-    } catch {
-      // Malformed token (shouldn't happen for our own session) — the contract
-      // says return null rather than throw.
-      return null;
-    }
+    return idToken ? activeTenantOf(idToken) : null;
   }
 
   async getActivePartnerUserId(): Promise<string | null> {
@@ -482,11 +495,9 @@ export class CognitoAuthProvider
     }
     // No active session. Proving whether `email` already has an identity needs
     // a privileged Cognito lookup (AdminGetUser) that's unsafe to expose to the
-    // browser, and no developer-API existence endpoint exists yet. Degrade to
-    // the historical behavior: report not-exists so AcceptPage takes the signUp
+    // browser. So report not-exists, and an accept-invitation page takes the signUp
     // path; if the user DOES exist, signUp surfaces the provider's
-    // UsernameExists error (visible, no orphan rows). Wire a backend existence
-    // endpoint here to light up the "sign in to link" UX.
+    // UsernameExists error.
     return { exists: false, isMe: false };
   }
 
@@ -526,8 +537,8 @@ export class CognitoAuthProvider
   }
 
   /**
-   * Mint a short-lived Vectros API bearer (st_*) scoped to `tenantId`. The
-   * Admin App authenticates to the Vectros API (/v1/*) with THIS, not the
+   * Mint a short-lived Vectros API bearer (st_*) scoped to `tenantId`. An
+   * app authenticates to the Vectros API (/v1/*) with THIS, not the
    * Cognito id token. Returns the token + its expiry (epoch ms).
    *
    * NOT part of AuthProviderAdapter: this is the Vectros-specific API
@@ -539,22 +550,39 @@ export class CognitoAuthProvider
    * forkable.
    *
    * `contextId` (optional): when supplied, the mint requests a token whose
-   * `context_id` claim is that AppContext (the data-plane context switcher —
-   * app.vectros.ai). The server validates the caller's access to it and 404s
+   * `context_id` claim is that AppContext (for a context switcher). The server validates the caller's access to it and 404s
    * uniformly otherwise (the per-context mint). Omitted →
-   * tenant-default context (admin-app's control-plane behavior). Until the
-   * backend per-context mint ships, the param is accepted by the endpoint
-   * but resolves to the default context.
+   * tenant-default context.
+   *
+   * The server mints for the tenant the SESSION acts in, which a switch in
+   * another tab or on another device can have moved. When the answer names
+   * another tenant than `tenantId`, the session is refreshed once (its claim may
+   * only be out of date) and asked again; a second mismatch rejects.
    */
   async mintPartnerApiToken(
     tenantId: TenantId,
     contextId?: string,
-  ): Promise<{ token: string; expiresAtMs: number; resolvedScope: PartnerApiResolvedScope }> {
+  ): Promise<MintedToken> {
     const idToken = await this.getIdToken();
     if (!idToken) {
       throw new AuthError('INVALID_CREDENTIALS', 'Not authenticated — cannot mint a Vectros API token.');
     }
     const kind = await this.resolveTenantKind(tenantId);
+    let minted = await this.requestScopedToken(idToken, kind, contextId);
+    if (isForeignTenant(tenantId, minted.tenantId)) {
+      const { tokens } = await tryAmplify(() => fetchAuthSession({ forceRefresh: true }));
+      const renewed = tokens?.idToken?.toString();
+      if (renewed) minted = await this.requestScopedToken(renewed, kind, contextId);
+    }
+    assertMintedTenant(tenantId, minted.tenantId);
+    return minted;
+  }
+
+  private async requestScopedToken(
+    idToken: string,
+    kind: 'live' | 'test',
+    contextId?: string,
+  ): Promise<MintedToken> {
     const contextParam = contextId ? `&context=${encodeURIComponent(contextId)}` : '';
     const url =
       `${this.config.developerApiBase}/developer/scoped-token` +
@@ -565,11 +593,15 @@ export class CognitoAuthProvider
     });
     if (!resp.ok) {
       const body = await resp.text().catch(() => '');
+      // A session that moved is often refused outright: its new tenant may not have this context.
+      reportSessionTenant();
       throw new AuthError('UNKNOWN', `Vectros API token mint failed: ${resp.status} ${body}`);
     }
-    const { token, expiresAt, resolvedScope } = (await resp.json()) as {
+    const { token, expiresAt, resolvedScope, tenantId } = (await resp.json()) as {
       readonly token: string;
       readonly expiresAt: number;
+      // The tenant the token acts in. Older servers don't send it.
+      readonly tenantId?: TenantId;
       // The token's resolved allowedActions/identity, parsed via parseResolvedScope.
       readonly resolvedScope?: unknown;
     };
@@ -577,6 +609,7 @@ export class CognitoAuthProvider
       token,
       expiresAtMs: expiresAt * 1000, // backend returns epoch seconds
       resolvedScope: parseResolvedScope(resolvedScope),
+      tenantId,
     };
   }
 
@@ -587,6 +620,8 @@ export class CognitoAuthProvider
    * context-scoped token to its own context (so it can't enumerate siblings).
    * The `tenant` kind is derived from the membership, mirroring the scoped-token
    * mint. Paginates fully; returns [] on no-session / not-an-owner (403/404).
+   * Rejects when the session acts in another account than `tenantId`'s: the
+   * listing would be that account's.
    *
    * `options.onlyMine` adds `mine=true`, which narrows the enumeration to the
    * contexts the caller holds an active access profile in (their provisioned
@@ -598,7 +633,11 @@ export class CognitoAuthProvider
   ): Promise<ReadonlyArray<AppContextSummary>> {
     const idToken = await this.getIdToken();
     if (!idToken) return [];
+    const sessionTenant = activeTenantOf(idToken);
     const kind = await this.resolveTenantKind(tenantId);
+    if (sessionTenant && sessionTenant !== tenantId) {
+      assertSessionAccount(sessionTenant, tenantId, await this.membershipsWith([tenantId, sessionTenant]));
+    }
 
     const out: AppContextSummary[] = [];
     let startFrom: string | undefined;
@@ -711,16 +750,30 @@ export class CognitoAuthProvider
 
   /**
    * Resolve a tenantId to its env mode ('live'|'test') for the scoped-token
-   * mint. Reads from the memoized memberships, fetching once if absent. Defaults
-   * to 'live' if the id isn't found (safer than 'test' for a tenant the user
-   * holds an active membership in; a not-found id is a caller bug anyway).
+   * mint. Rejects when the id is not among the user's memberships: guessing a
+   * mode would act in a tenant nobody asked for.
    */
   private async resolveTenantKind(tenantId: TenantId): Promise<'live' | 'test'> {
-    if (!this.cachedMemberships) {
-      this.cachedMemberships = await this.getMemberships();
+    const match = (await this.membershipsWith([tenantId])).find((m) => m.tenantId === tenantId);
+    if (!match) {
+      throw new AuthError('UNKNOWN', 'This tenant is not among your memberships, or they could not be loaded.');
     }
-    const match = this.cachedMemberships.find((m) => m.tenantId === tenantId);
-    return match?.tenantKind === 'test' ? 'test' : 'live';
+    return match.tenantKind === 'test' ? 'test' : 'live';
+  }
+
+  /**
+   * The memberships, from the memo when it holds all of `tenantIds`, else read
+   * again (one may have been joined since). An empty list is never kept: a
+   * refused call reads as one.
+   */
+  private async membershipsWith(
+    tenantIds: ReadonlyArray<TenantId>,
+  ): Promise<ReadonlyArray<TenantMembership>> {
+    const cached = this.cachedMemberships;
+    if (cached && tenantIds.every((id) => cached.some((m) => m.tenantId === id))) return cached;
+    const list = await this.getMemberships();
+    this.cachedMemberships = list.length > 0 ? list : null;
+    return list;
   }
 
   /** Map a memberships-endpoint row onto our normalized TenantMembership. */

@@ -53,6 +53,12 @@ export interface PublicRecord {
   geoPrecision?: Record<string, unknown>;
   /** On a search near a place: the distance from the place, in metres. */
   distanceMeters?: number;
+  /**
+   * On a search sent with `highlight: true`: for each searchable field of `fields` whose value is a string and holds a word of `q`, the matched
+   * words as `[start, end]` pairs, in UTF-16 code units of the value as served, so `value.slice(start, end)` is the word. At most 50
+   * per field; `{}` when no text field matched (a `hybrid` result found by meaning only).
+   */
+  highlights?: Record<string, Array<[number, number]>>;
 }
 
 export interface PublicRecordPage {
@@ -161,6 +167,18 @@ export interface PublicSearchOptions {
    * word. Needs `q`; not with `'phrase'`, which always keeps every word.
    */
   stopwords?: 'en' | 'none';
+  /**
+   * `true` also matches other forms of the words of `q` (`dog` finds `dogs`), in records indexed with a stemmed copy; `false` matches
+   * them as written. Left out, a `text` search stems and a `hybrid` one does not. Needs `q`; not on a `semantic` search (name the
+   * `mode`: when it is left out and the type's first mode is `semantic`, the refusal comes after the request is counted toward the
+   * key's rate limit).
+   */
+  stemming?: boolean;
+  /**
+   * `true` adds `highlights` to each result: where the words of `q` appear in its public text fields, matched as the search matched
+   * them. Needs `q`; not on a `semantic` search (name the `mode`, as for `stemming`).
+   */
+  highlight?: boolean;
   /**
    * On a `semantic` or `hybrid` search: the lowest semantic similarity a result may have, 0.15 (the default) to 1, with at most 2 decimal
    * places (for example `0.25`; a computed value such as `0.1 + 0.2` is refused). It can only raise the floor. Needs `q`; not with `sortBy`.
@@ -281,6 +299,10 @@ function toRecord(r: Vectros.PublicRecordResponse): PublicRecord {
     ...(r.publishedAt !== undefined ? { publishedAt: r.publishedAt } : {}),
     ...(r.geoPrecision !== undefined ? { geoPrecision: r.geoPrecision } : {}),
     ...(r.distanceMeters !== undefined ? { distanceMeters: r.distanceMeters } : {}),
+    // read through a cast: the generated response type of an older SDK does not name it
+    ...((r as { highlights?: Record<string, Array<[number, number]>> }).highlights !== undefined
+      ? { highlights: (r as { highlights?: Record<string, Array<[number, number]>> }).highlights }
+      : {}),
   };
 }
 
@@ -357,6 +379,13 @@ export function createPublicClient(options: PublicClientOptions): PublicClient {
       }
     },
     async search(type, searchOptions, requestOptions) {
+      // a non-boolean (a string copied from a URL, null) would otherwise be sent by its truthiness: 'false' as true
+      if (searchOptions.stemming !== undefined && typeof searchOptions.stemming !== 'boolean') {
+        throw new TypeError('stemming is true or false.');
+      }
+      if (searchOptions.highlight !== undefined && typeof searchOptions.highlight !== 'boolean') {
+        throw new TypeError('highlight is true or false.');
+      }
       const near = searchOptions.near;
       const page = await reads.searchPublicRecords(
         {
@@ -373,10 +402,11 @@ export function createPublicClient(options: PublicClientOptions): PublicClient {
         },
         {
           ...(requestOptions?.abortSignal ? { abortSignal: requestOptions.abortSignal } : {}),
-          // `sortBy`, `order`, `textMode`, `slop`, `stopwords`, `minSimilarity`, `minTextRelevance`, `publishedAfter`, `publishedBefore` and `unlocated`
+          // `sortBy`, `order`, `textMode`, `slop`, `stopwords`, `stemming`, `highlight`, `minSimilarity`, `minTextRelevance`, `publishedAfter`, `publishedBefore` and `unlocated`
           // ride the raw query parameters, as the filters do: the generated request type of an older SDK does not name them
           ...(searchOptions.filters || searchOptions.sortBy !== undefined || searchOptions.order !== undefined
             || searchOptions.textMode !== undefined || searchOptions.slop !== undefined || searchOptions.stopwords !== undefined
+            || searchOptions.stemming !== undefined || searchOptions.highlight !== undefined
             || searchOptions.minSimilarity !== undefined || searchOptions.minTextRelevance !== undefined
             || searchOptions.publishedAfter !== undefined || searchOptions.publishedBefore !== undefined
             || searchOptions.unlocated !== undefined
@@ -390,6 +420,8 @@ export function createPublicClient(options: PublicClientOptions): PublicClient {
                   ...(searchOptions.textMode !== undefined ? { textMode: searchOptions.textMode } : {}),
                   ...(searchOptions.slop !== undefined ? { slop: String(searchOptions.slop) } : {}),
                   ...(searchOptions.stopwords !== undefined ? { stopwords: searchOptions.stopwords } : {}),
+                  ...(searchOptions.stemming !== undefined ? { stemming: String(searchOptions.stemming) } : {}),
+                  ...(searchOptions.highlight !== undefined ? { highlight: String(searchOptions.highlight) } : {}),
                   ...(searchOptions.minSimilarity !== undefined ? { minSimilarity: String(searchOptions.minSimilarity) } : {}),
                   ...(searchOptions.minTextRelevance !== undefined ? { minTextRelevance: String(searchOptions.minTextRelevance) } : {}),
                   ...(searchOptions.publishedAfter !== undefined ? { publishedAfter: instantParam(searchOptions.publishedAfter) } : {}),

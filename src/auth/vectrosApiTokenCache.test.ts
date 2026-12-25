@@ -565,3 +565,31 @@ describe('getVectrosResolvedScope', () => {
     await expect(getVectrosResolvedScope('tnt_a')).rejects.toThrow(/401 expired/);
   });
 });
+
+describe('getVectrosApiToken — a token for another tenant', () => {
+  it('is refused, not retried and not cached', async () => {
+    const minter = vi.fn(async () => ({
+      token: 'st_other',
+      expiresAtMs: FAR_FUTURE,
+      resolvedScope: { allowedActions: [], identity: {} },
+      tenantId: 'tnt_test',
+    }));
+    setPartnerApiTokenMinter(minter);
+    await expect(getVectrosApiToken('tnt_live')).rejects.toThrow(/another tenant/);
+    await expect(getVectrosApiToken('tnt_live')).rejects.toThrow(/another tenant/);
+    expect(minter).toHaveBeenCalledTimes(2); // once per call: the first answer was not kept
+  });
+
+  it('for the tenant asked for is handed out and cached', async () => {
+    const minter = vi.fn(async (tenantId: string) => ({
+      token: 'st_own',
+      expiresAtMs: FAR_FUTURE,
+      resolvedScope: { allowedActions: [], identity: {} },
+      tenantId,
+    }));
+    setPartnerApiTokenMinter(minter);
+    await expect(getVectrosApiToken('tnt_live')).resolves.toBe('st_own');
+    await expect(getVectrosApiToken('tnt_live')).resolves.toBe('st_own');
+    expect(minter).toHaveBeenCalledTimes(1);
+  });
+});

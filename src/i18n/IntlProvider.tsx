@@ -1,10 +1,10 @@
 // ---------------------------------------------------------------------------
-// IntlProvider — react-intl wrapper for the Vectros reference apps.
+// IntlProvider — react-intl wrapper.
 //
 // A thin, catalog-agnostic seam over react-intl's IntlProvider:
 //   - The host app supplies its message catalog(s) via `messagesByLocale`
 //     (the library is brand- and copy-agnostic). A typical app passes
-//     `{ en: { ...vectrosReactMessagesEn, ...appMessagesEn } }`.
+//     `{ en: { ...baseMessagesEn, ...appMessagesEn } }`.
 //   - Browser locale detection: navigator.language → leading subtag → a
 //     shipped catalog OR the default-locale fallback. Defensive against
 //     locales the app doesn't ship.

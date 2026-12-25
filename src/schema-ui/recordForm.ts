@@ -118,14 +118,10 @@ export const FORM_EDITABLE_FIELD_TYPES = new Set([
 
 /**
  * The temporal input kind for a date-ish field, or null if the field isn't
- * temporal. The schema doesn't yet distinguish a calendar date from a timestamp
- * — it only has `date` — so a bare `date` field DEFAULTS to date+time (most
- * record timestamps carry a time). Overrides, both forward-compatible:
- *   - a `date` widget hint pins a field to date-only;
- *   - a future `datetime` field type renders date+time directly.
- * When the schema grows a real date/datetime split, this resolves correctly
- * with no caller changes. (`datetime` isn't in the current `FieldType` union, so
- * the future-type check is a deliberate widening to a string.)
+ * temporal. An `instant` field renders date+time, and so does a bare `date`
+ * field by default; a `date` widget hint pins a field to date-only.
+ * (`datetime` isn't in the `FieldType` union: the check for it is a deliberate
+ * widening to a string.)
  */
 export function temporalInputKind(
   field: FieldDef,

@@ -16,7 +16,7 @@
 // dictionaries are dynamic imports themselves.
 //
 // **Why zxcvbn over a length-based heuristic**: real entropy estimation
-// matches what attackers actually do. "Tr0ub4dor&3" scores Fair (3) despite
+// matches what attackers actually do. "Tr0ub4dor&3" scores Fair (2) despite
 // 11 mixed-case chars; "correct horse battery staple" scores Strong (4).
 // Length alone gets both wrong.
 // ---------------------------------------------------------------------------

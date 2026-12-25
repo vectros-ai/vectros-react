@@ -4,9 +4,9 @@
 // stays identity-provider-agnostic.
 //
 // Pattern:
-//   - main.tsx instantiates ONE adapter and passes it to <AuthProvider provider={...}>.
+//   - The app creates ONE adapter and passes it to <AuthProvider provider={...}>.
 //   - Tests pass an inline mock satisfying AuthProviderAdapter.
-//   - All consumers (LoginPage, RequireAuth, AcceptPage, etc.) call
+//   - Consumers (a sign-in page, RequireAuth, etc.) call
 //     `useAuth()` and operate against the normalized DTOs in ./types.ts.
 // ---------------------------------------------------------------------------
 
@@ -153,7 +153,7 @@ export function AuthProvider({ provider, children }: AuthProviderProps): React.J
   // ---------------------------------------------------------------------
   // Hosted-redirect facet — present only when the concrete provider
   // implements it. `signInWithRedirect` is HostedRedirectAuth's entry point,
-  // standing in for the whole (two-method) interface.
+  // standing in for the whole interface.
   // ---------------------------------------------------------------------
   const hasHosted = typeof provider.signInWithRedirect === 'function';
 

@@ -312,6 +312,15 @@ describe('reserved payload keys', () => {
     expect(isReservedPayloadKey('clientId')).toBe(false);
   });
 
+  it('does NOT strip a key starting with vectros: the platform keeps a stored one, so stripping it on save would lose data', () => {
+    // Keys starting with `vectros` (the prefix the platform keeps for its own fields) are deliberately not in
+    // RESERVED_PAYLOAD_KEYS: the platform refuses one only when a write ADDS it, and accepts a key the record already
+    // holds, so a form re-saving the record must send it back. Stripping it here would delete stored data on every save.
+    for (const key of ['vectrosLegacy', 'VectrosId', 'VECTROS_x']) expect(isReservedPayloadKey(key)).toBe(false);
+    expect(stripReservedPayloadKeys({ vectrosLegacy: 1, VectrosId: 'a', firstName: 'Alice' }))
+      .toEqual({ vectrosLegacy: 1, VectrosId: 'a', firstName: 'Alice' });
+  });
+
   it('strips reserved keys from a payload, keeping the rest (incl. a now-unreserved orgId) and not mutating', () => {
     const base = {
       firstName: 'Alice',

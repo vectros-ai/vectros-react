@@ -1,7 +1,6 @@
 // ---------------------------------------------------------------------------
 // useInferenceStream — drives an SSE inference stream and folds it into render
-// state via the pure `reduceInferenceEvent` reducer. Promoted from
-// app.vectros.ai alongside inferenceStream.ts — see that file's header.
+// state via the pure `reduceInferenceEvent` reducer.
 //
 // Endpoint-agnostic: the caller supplies a *runner* thunk that
 // makes the SDK call, so the same hook serves chat / RAG / document-ask and is

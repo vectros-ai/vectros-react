@@ -2,10 +2,7 @@
 // Inference stream reduction — the pure heart of a streaming AI surface.
 // Framework-free so the event-folding logic is unit-testable in isolation;
 // the React layer (useInferenceStream) just drives the async iteration and
-// applies this reducer. Promoted from app.vectros.ai, where this was already
-// real, working, and unit-tested (the same code-reuse story schema-ui's
-// promotion followed) — a second reference app (casework-spa) hitting the
-// identical streaming-SSE shape is what surfaced it as shared, not app-local.
+// applies this reducer.
 //
 // All three inference endpoints (chat / RAG / document-ask) return an SSE
 // `Stream<T>` (an AsyncIterable) of a **discriminated union keyed by `event`**:
