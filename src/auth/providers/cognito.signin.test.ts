@@ -59,7 +59,7 @@ describe('CognitoAuthProvider.signIn — stale-session self-heal', () => {
     mockSignOut.mockResolvedValue(undefined as never);
 
     await expect(provider().signIn(CREDS)).resolves.toEqual({ kind: 'COMPLETE' });
-    expect(mockSignOut).toHaveBeenCalledTimes(1);
+    expect(mockSignOut).toHaveBeenCalledExactlyOnceWith();
     expect(mockSignIn).toHaveBeenCalledTimes(2);
     // The retry reuses the (lowercased) credentials.
     expect(mockSignIn).toHaveBeenLastCalledWith({ username: 'owner@example.com', password: 'pw' });
@@ -72,7 +72,7 @@ describe('CognitoAuthProvider.signIn — stale-session self-heal', () => {
     mockSignOut.mockResolvedValue(undefined as never);
 
     await expect(provider().signIn(CREDS)).resolves.toEqual({ kind: 'COMPLETE' });
-    expect(mockSignOut).toHaveBeenCalledTimes(1);
+    expect(mockSignOut).toHaveBeenCalledExactlyOnceWith();
     expect(mockSignIn).toHaveBeenCalledTimes(2);
   });
 

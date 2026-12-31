@@ -4,9 +4,9 @@
 // the refusals of credentials that do not belong on a public client, paging, and error pass-through.
 // ---------------------------------------------------------------------------
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { createPublicClient, formatCoordinate, PUBLIC_SERVER_SECRET_HEADER, type PublicExclusion, type PublicRange, type PublicSet } from './publicClient';
+import { createPublicClient, formatCoordinate, PUBLIC_SERVER_SECRET_HEADER, PUBLIC_TOKEN_HEADER, type PublicExclusion, type PublicRange, type PublicSet } from './publicClient';
 import { errorCodeOf, statusCodeOf } from '../lib/apiError';
 import setOrderVectors from './set-order-vectors.json';
 
@@ -527,5 +527,172 @@ describe('formatCoordinate', () => {
     expect(formatCoordinate('38.7')).toBe('38.7');
     for (const bad of ['1e-7', '38.1234567', 'abc', '']) expect(() => formatCoordinate(bad)).toThrow(RangeError);
     expect(() => formatCoordinate(Number.NaN)).toThrow(RangeError);
+  });
+});
+
+describe('createPublicClient: a browser key that requires tokens', () => {
+  const H = PUBLIC_TOKEN_HEADER.toLowerCase();
+  const b64 = (v: unknown) => btoa(JSON.stringify(v)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const token = (rk: string, n = 1) => `${b64({ alg: 'HS256' })}.${b64({ exp: 1798000000 + n, rk })}.c2lnbmF0dXJl`;
+  const refused = (errorCode: string) => ({ status: 403, body: { message: 'refused', errorCode } });
+  const EXPIRED = refused('PUBLIC_TOKEN_EXPIRED');
+
+  it('sends the visitor token with every kind of read, asks for it once, and names the visitor in its id', async () => {
+    const page = { data: [REC], nextCursor: null };
+    const r = recorder([{ body: REC }, { body: page }, { body: page }, { body: { data: [], hasMore: false } }]);
+    const getToken = vi.fn(async () => token('ann'));
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch, visitor: 'ann', getToken });
+    expect(getToken).not.toHaveBeenCalled();
+    await pub.get('event', 'p1');
+    await pub.list('event', { by: { city: 'Lisbon' } });
+    for await (const rec of pub.listAll('event', { by: { city: 'Lisbon' } })) expect(rec.publicId).toBe('p1');
+    await pub.search('event', { q: 'beach' });
+    expect(r.calls.map((c) => c.headers[H])).toEqual(Array(4).fill(token('ann')));
+    expect(r.calls[1]?.url.searchParams.get('city')).toBe('Lisbon');
+    expect(r.calls.every((c) => c.headers.authorization === undefined)).toBe(true);
+    expect(getToken).toHaveBeenCalledTimes(1);
+    expect(pub.id).toBe('https://api.vectros.ai|pub_abc|ann');
+  });
+
+  it('sends no token header without getToken', async () => {
+    const r = recorder([{ body: REC }]);
+    await createPublicClient({ key: 'pub_abc', fetch: r.fetch }).get('event', 'p1');
+    expect(r.calls[0]?.headers[H]).toBeUndefined();
+  });
+
+  it('on PUBLIC_TOKEN_EXPIRED gets one new token, retries once, and keeps the new token', async () => {
+    const r = recorder([EXPIRED, { body: REC }, { body: REC }]);
+    let n = 0;
+    const getToken = vi.fn(() => token('ann', ++n));
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch, visitor: 'ann', getToken });
+    expect(await pub.get('event', 'p1')).toEqual(REC);
+    await pub.get('event', 'p1');
+    expect(r.calls.map((c) => c.headers[H])).toEqual([token('ann', 1), token('ann', 2), token('ann', 2)]);
+    expect(getToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives up after the one retry', async () => {
+    const r = recorder([EXPIRED]);
+    const getToken = vi.fn(() => token('ann'));
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch, visitor: 'ann', getToken });
+    const err = await pub.get('event', 'p1').catch((e: unknown) => e);
+    expect(errorCodeOf(err)).toBe('PUBLIC_TOKEN_EXPIRED');
+    expect(r.calls).toHaveLength(2);
+    expect(getToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('hands any other token error to the caller, without a retry', async () => {
+    for (const code of ['PUBLIC_TOKEN_REQUIRED', 'PUBLIC_TOKEN_INVALID', 'PUBLIC_TOKEN_TYPE_NOT_ALLOWED']) {
+      const r = recorder([refused(code)]);
+      const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch, visitor: 'ann', getToken: () => token('ann') });
+      const err = await pub.search('event', { q: 'x' }).catch((e: unknown) => e);
+      expect(statusCodeOf(err)).toBe(403);
+      expect(errorCodeOf(err)).toBe(code);
+      expect(r.calls).toHaveLength(1);
+    }
+  });
+
+  it('reads at the same time share one token request, also when the token has expired', async () => {
+    const seen: Array<string | null> = [];
+    const f = (async (_: unknown, init?: RequestInit) => {
+      const sent = new Headers(init?.headers).get(H);
+      seen.push(sent);
+      const a = sent === token('ann', 1) ? EXPIRED : { status: 200, body: REC };
+      return new Response(JSON.stringify(a.body), { status: a.status, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    let n = 0;
+    const getToken = vi.fn(async () => token('ann', ++n));
+    const pub = createPublicClient({ key: 'pub_abc', fetch: f, visitor: 'ann', getToken });
+    await Promise.all([pub.get('event', 'p1'), pub.get('event', 'p2'), pub.get('event', 'p3')]);
+    expect(getToken).toHaveBeenCalledTimes(2);
+    expect(seen).toHaveLength(6);
+  });
+
+  it('never sends a token for another visitor', async () => {
+    const r = recorder([{ body: REC }]);
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch, visitor: 'ann', getToken: () => token('bob') });
+    await expect(pub.get('event', 'p1')).rejects.toThrow(/another visitor/);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('refuses an answer that is no token before any request, without repeating it, and asks again on the next read', async () => {
+    const bad: unknown[] = ['<html>SECRET-PAGE</html>', '', undefined, null, { token: 'SECRET-PAGE' }, 'SECRET.PAGE.x', `${token('ann')}\n`, `a.${b64({ exp: 1 })}.c`];
+    const r = recorder([{ body: REC }]);
+    const answers = [...bad, token('ann')];
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch, visitor: 'ann', getToken: () => answers.shift() as string });
+    for (let i = 0; i < bad.length; i++) {
+      const err = (await pub.get('event', 'p1').catch((e: unknown) => e)) as Error;
+      expect(err.message).toBe('getToken did not return a token.');
+    }
+    expect(r.calls).toHaveLength(0);
+    expect(await pub.get('event', 'p1')).toEqual(REC);
+  });
+
+  it('hands an error of getToken to the caller and asks again on the next read', async () => {
+    const r = recorder([{ body: REC }]);
+    const down = new Error('my server is down');
+    const getToken = vi.fn().mockRejectedValueOnce(down).mockResolvedValue(token('ann'));
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch, visitor: 'ann', getToken });
+    await expect(pub.get('event', 'p1')).rejects.toBe(down);
+    expect(await pub.get('event', 'p1')).toEqual(REC);
+  });
+
+  it('an expired token is replaced on a list and a search too, with the same request', async () => {
+    const page = { data: [REC], nextCursor: null };
+    for (const [read, body] of [
+      [(p: ReturnType<typeof createPublicClient>) => p.list('event', { by: { city: 'Lisbon' }, limit: 5 }), page],
+      [(p: ReturnType<typeof createPublicClient>) => p.search('event', { q: 'beach', filters: { city: 'Lisbon' } }), { data: [REC], hasMore: false }],
+    ] as const) {
+      const r = recorder([EXPIRED, { body }]);
+      let n = 0;
+      const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch, visitor: 'ann', getToken: () => token('ann', ++n) });
+      expect((await read(pub)).data).toEqual([REC]);
+      expect(r.calls.map((c) => c.headers[H])).toEqual([token('ann', 1), token('ann', 2)]);
+      expect(r.calls[1]?.url.href).toBe(r.calls[0]?.url.href);
+    }
+  });
+
+  it('when getToken fails while the token is renewed, the caller gets that error and the next read asks again', async () => {
+    const r = recorder([EXPIRED, { body: REC }]);
+    const down = new Error('my server is down');
+    const getToken = vi.fn().mockResolvedValueOnce(token('ann', 1)).mockRejectedValueOnce(down).mockResolvedValue(token('ann', 2));
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch, visitor: 'ann', getToken });
+    await expect(pub.get('event', 'p1')).rejects.toBe(down);
+    expect(r.calls).toHaveLength(1);
+    expect(await pub.get('event', 'p1')).toEqual(REC);
+    expect(r.calls[1]?.headers[H]).toBe(token('ann', 2));
+  });
+
+  it('an abort ends the wait for a token at once and sends nothing; a read that shares the token request goes on', async () => {
+    const r = recorder([{ body: REC }]);
+    let answer: (t: string) => void = () => {};
+    const getToken = vi.fn(() => new Promise<string>((resolve) => { answer = resolve; }));
+    const pub = createPublicClient({ key: 'pub_abc', fetch: r.fetch, visitor: 'ann', getToken });
+    const stop = new AbortController();
+    const aborted = pub.get('event', 'p1', { abortSignal: stop.signal });
+    const other = pub.get('event', 'p2');
+    stop.abort(new Error('left the page'));
+    await expect(aborted).rejects.toThrow('left the page');
+    await expect(pub.search('event', { q: 'x' }, { abortSignal: stop.signal })).rejects.toThrow('left the page');
+    await expect(pub.list('event', { by: { city: 'Lisbon' } }, { abortSignal: stop.signal })).rejects.toThrow('left the page');
+    expect(r.calls).toHaveLength(0);
+    answer(token('ann'));
+    expect(await other).toEqual(REC);
+    expect(r.calls).toHaveLength(1);
+    expect(getToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses at creation: one option without the other, a token secret, and either option on a server key', async () => {
+    const getToken = () => token('ann');
+    expect(() => createPublicClient({ key: 'pub_abc', getToken })).toThrow(/go together/);
+    expect(() => createPublicClient({ key: 'pub_abc', visitor: 'ann' })).toThrow(/go together/);
+    expect(() => createPublicClient({ key: 'pub_abc', visitor: '', getToken })).toThrow(/not empty/);
+    expect(() => createPublicClient({ key: 'pub_abc', visitor: 'ann', getToken: 'x' as never })).toThrow(/is a function/);
+    const withSecret = { key: 'pub_abc', visitor: 'ann', getToken, tokenSecret: 'SECRET' };
+    expect(() => createPublicClient(withSecret)).toThrow(/does not take a token secret/);
+    expect(() => createPublicClient(withSecret)).not.toThrow(/SECRET/);
+    await onServer(async () => {
+      expect(() => createPublicClient({ key: 'pubs_abc', serverSecret: 's', visitor: 'ann', getToken })).toThrow(/not a server key/);
+    });
   });
 });

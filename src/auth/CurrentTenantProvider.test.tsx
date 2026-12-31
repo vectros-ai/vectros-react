@@ -20,6 +20,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthProvider } from './AuthProvider';
+import { AuthError } from './errors';
 import { CurrentTenantProvider } from './CurrentTenantProvider';
 import { useCurrentTenant } from './useCurrentTenant';
 import { useAuth } from './useAuth';
@@ -123,6 +124,57 @@ describe('CurrentTenantProvider identity-driven load', () => {
     expect(result.current.tenant.memberships).toEqual([]);
   });
 
+  it('a switch made while the memberships load is not undone when the load ends', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const setActiveTenant = vi.fn().mockResolvedValue(undefined);
+    const adapter = makeMockAuthProvider({
+      getCurrentUser: vi.fn().mockResolvedValue(ALICE),
+      getMemberships: vi.fn().mockImplementation(async () => {
+        await held;
+        return [ACME, GLOBEX];
+      }),
+      getActiveTenant: vi.fn().mockResolvedValue('tnt_acme'),
+      setActiveTenant,
+    });
+    const { result } = renderProvider(adapter);
+    await waitFor(() => expect(result.current.auth.user).not.toBeNull());
+    await act(async () => {
+      await result.current.tenant.setTenant('tnt_globex');
+    });
+    await act(async () => release());
+    await waitFor(() => expect(result.current.tenant.loading).toBe(false));
+    expect(result.current.tenant.memberships).toHaveLength(2);
+    expect(result.current.tenant.tenant).toBe('tnt_globex');
+  });
+
+  it('a switch begun before the user is loaded is not refused', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const setActiveTenant = vi.fn().mockResolvedValue(undefined);
+    const adapter = makeMockAuthProvider({
+      getCurrentUser: vi.fn().mockResolvedValue(ALICE),
+      getMemberships: vi.fn().mockResolvedValue([ACME, GLOBEX]),
+      getActiveTenant: vi.fn().mockResolvedValue('tnt_acme'),
+      getIdToken: vi.fn().mockImplementationOnce(async () => {
+        await held;
+        return null;
+      }),
+      setActiveTenant,
+    });
+    const { result } = renderProvider(adapter);
+    let switched!: Promise<void>;
+    act(() => {
+      switched = result.current.tenant.setTenant('tnt_globex');
+    });
+    await waitFor(() => expect(result.current.auth.user).not.toBeNull());
+    await act(async () => {
+      release();
+      await switched;
+    });
+    expect(setActiveTenant).toHaveBeenCalledWith('tnt_globex');
+  });
+
   it('reloads for the new identity when the signed-in user changes (account swap)', async () => {
     // Alice at mount → Bob after a fresh sign-in. The tenant must follow the new
     // identity, not stick on Alice's.
@@ -150,5 +202,83 @@ describe('CurrentTenantProvider identity-driven load', () => {
 
     await waitFor(() => expect(result.current.tenant.tenant).toBe('tnt_globex'));
     expect(result.current.tenant.memberships).toEqual([GLOBEX]);
+  });
+});
+
+describe('CurrentTenantProvider and memberships that are not active', () => {
+  it('defaults to a membership the user can act in when no active tenant is known', async () => {
+    const adapter = makeMockAuthProvider({
+      getCurrentUser: vi.fn().mockResolvedValue(ALICE),
+      getMemberships: vi.fn().mockResolvedValue([{ ...ACME, status: 'SUSPENDED' }, GLOBEX]),
+      getActiveTenant: vi.fn().mockResolvedValue(null),
+    });
+    const { result } = renderProvider(adapter);
+    await waitFor(() => expect(result.current.tenant.tenant).toBe('tnt_globex'));
+  });
+
+  it.each(['pending', undefined])('takes a membership whose status is %s as usable, as the server does', async (status) => {
+    const first = { ...ACME, status } as unknown as typeof ACME;
+    const adapter = makeMockAuthProvider({
+      getCurrentUser: vi.fn().mockResolvedValue(ALICE),
+      getMemberships: vi.fn().mockResolvedValue([first, GLOBEX]),
+      getActiveTenant: vi.fn().mockResolvedValue(null),
+    });
+    const { result } = renderProvider(adapter);
+    await waitFor(() => expect(result.current.tenant.tenant).toBe(ACME.tenantId));
+  });
+
+  it('reads the memberships again when a switch is refused because the membership is not active', async () => {
+    const refusal = new AuthError('MEMBERSHIP_INACTIVE', 'not active');
+    const adapter = makeMockAuthProvider({
+      getCurrentUser: vi.fn().mockResolvedValue(ALICE),
+      getMemberships: vi
+        .fn()
+        .mockResolvedValueOnce([ACME, GLOBEX])
+        .mockResolvedValue([ACME, { ...GLOBEX, status: 'SUSPENDED' }]),
+      getActiveTenant: vi.fn().mockResolvedValue('tnt_acme'),
+      setActiveTenant: vi.fn().mockRejectedValue(refusal),
+    });
+    const { result } = renderProvider(adapter);
+    await waitFor(() => expect(result.current.tenant.tenant).toBe('tnt_acme'));
+
+    await act(async () => {
+      await expect(result.current.tenant.setTenant('tnt_globex')).rejects.toBe(refusal);
+    });
+
+    await waitFor(() => expect(result.current.tenant.memberships[1]?.status).toBe('SUSPENDED'));
+    expect(result.current.tenant.tenant).toBe('tnt_acme');
+  });
+
+  it('keeps the list when the second read answers empty (no readable session)', async () => {
+    const adapter = makeMockAuthProvider({
+      getCurrentUser: vi.fn().mockResolvedValue(ALICE),
+      getMemberships: vi.fn().mockResolvedValue([ACME, GLOBEX]),
+      getActiveTenant: vi.fn().mockResolvedValue('tnt_acme'),
+      setActiveTenant: vi.fn().mockRejectedValue(new AuthError('MEMBERSHIP_INACTIVE', 'not active')),
+    });
+    const { result } = renderProvider(adapter);
+    await waitFor(() => expect(result.current.tenant.tenant).toBe('tnt_acme'));
+    vi.mocked(adapter.getMemberships).mockClear().mockResolvedValue([]);
+    await act(async () => {
+      await expect(result.current.tenant.setTenant('tnt_globex')).rejects.toThrow();
+    });
+    expect(adapter.getMemberships).toHaveBeenCalledTimes(1);
+    expect(result.current.tenant.memberships).toHaveLength(2);
+  });
+
+  it('does not read them again after any other failure', async () => {
+    const adapter = makeMockAuthProvider({
+      getCurrentUser: vi.fn().mockResolvedValue(ALICE),
+      getMemberships: vi.fn().mockResolvedValue([ACME, GLOBEX]),
+      getActiveTenant: vi.fn().mockResolvedValue('tnt_acme'),
+      setActiveTenant: vi.fn().mockRejectedValue(new Error('network')),
+    });
+    const { result } = renderProvider(adapter);
+    await waitFor(() => expect(result.current.tenant.tenant).toBe('tnt_acme'));
+    vi.mocked(adapter.getMemberships).mockClear();
+    await act(async () => {
+      await expect(result.current.tenant.setTenant('tnt_globex')).rejects.toThrow('network');
+    });
+    expect(adapter.getMemberships).not.toHaveBeenCalled();
   });
 });

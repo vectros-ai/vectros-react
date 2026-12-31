@@ -3,6 +3,79 @@
 All notable changes to `@vectros-ai/react` are documented here.
 This project adheres to [Semantic Versioning](https://semver.org).
 
+## 1.1.0 — 2026-12-30
+
+### Added
+
+- **`AuthErrorCode` has two new values.** Code that switches over every `AuthErrorCode` needs a case for each.
+  - `MEMBERSHIP_INACTIVE`: the Cognito provider's `setActiveTenant` rejects with it, instead of `UNKNOWN`, when your membership in
+    that tenant is not active.
+  - `ACCOUNT_CHANGED`: a Vectros API token or the list of app contexts is refused with it when the user's sign-in no longer matches
+    what your app asked for. They moved to another account, someone else signed in, or a member who isn't the owner moved between live
+    and test. Before, a token for another tenant was refused with `UNKNOWN`.
+- **`useCurrentTenant` returns `getAccountIdToken`**, the ID token for your own requests to the Developer API. It rejects with
+  `ACCOUNT_CHANGED` when the sign-in is on another account, belongs to someone else, or, for a member who isn't the owner, is on the
+  account's other environment. An owner's token can name the other environment, so name the one you mean in the request. If your code
+  builds a `CurrentTenantContextValue` itself, for example in a test, add the new function there.
+- **`createPublicClient` takes `getToken` and `visitor`**, for browser keys that require a signed token. The client sends the token
+  with every read and retries once with a new one when it has expired. The hooks cache each visitor's answers separately. Needs
+  platform 1.1.0 or later.
+- **`signIn` and `confirmSignIn` tell you when a sign-in was accepted but the user could not be read.** The `COMPLETE` result then
+  has `accountRead`: `FAILED` when the read failed, `SIGNED_OUT` when the session has ended. `userReadFailed` of `useAuth` is true
+  while the user could not be read, after a sign-in or when the app was opened. Show the new `AccountNotLoaded` component then, or call
+  the new `reloadUser` to repeat only the read. An app that ignores them works as before.
+- **`AuthProviderAdapter` has an optional method, `lastAccountRead`**, which says why the last `getCurrentUser` answered null. The
+  Cognito provider has it. Add it to your own auth provider to get the outcomes above.
+- **New messages.** If you do not merge `baseMessagesEn`, add `auth.errors.MEMBERSHIP_INACTIVE`, `auth.errors.ACCOUNT_CHANGED` and
+  `auth.accountNotLoaded.*` to your catalog.
+
+### Changed
+
+- **If you wrote your own auth provider:**
+  - `AuthUser.sub` must be the `sub` of the ID token. If the two differ, the two-factor functions and `changePassword` of `useAuth` are
+    refused with `ACCOUNT_CHANGED`, and with `CurrentTenantProvider` every request is.
+  - `getIdToken` must return null only when nobody is signed in, and throw when the token could not be read. `CurrentTenantProvider`
+    takes null as a sign-out. The built-in Auth0 and Expo providers return null for a failed read too: handle that first if you use one
+    in a browser with your own `tenancyProvider`.
+- **`CurrentTenantProvider` starts clean when the account changes**, also after a switch made in another tab or app. It clears cached
+  tokens and queries, reloads the memberships after such a switch, and remounts its children, so unsaved input in them is lost. If a
+  change or a question to the assistant was refused, `AppLayout` says so.
+- **`CurrentTenantProvider` clears your app's query cache when the user signs out or someone else signs in.** This covers all queries
+  of that `QueryClient`, also those without tenant data. When someone else signs in, it also remounts its children.
+- **`CurrentTenantProvider` takes the user off the screen when they signed out in another tab.** It checks when the page becomes
+  visible.
+- **`CurrentTenantProvider` prefers an active or pending membership** when the session does not already name one of your
+  tenants, and reloads the memberships after a switch is refused with `MEMBERSHIP_INACTIVE`.
+- **`setActiveTenant` of the Cognito provider always refreshes the sign-in, and rejects if the new sign-in does not name the requested
+  tenant.** It skipped the refresh when the server already had that tenant stored, for example when a failed switch was repeated or the
+  tenant had been chosen on another device. An app could then show one account while its requests ran in the other.
+- **`setTenant` no longer waits until your queries have been read again.** It resolves when the switch is done.
+- **The two-factor functions and `changePassword` of `useAuth` are refused with `ACCOUNT_CHANGED` when someone else has signed in,**
+  for example in another tab. Before, they changed the settings of the person who had signed in last.
+- **Signing in no longer ends your sign-ins elsewhere.** With the Cognito provider, if an old session was still stored on the device,
+  `signIn` ended all your sign-ins. It now ends only the old one. To end all of them, call `signOut`.
+- **`prepareMediaForUpload` shrinks a photo of more than 65 megapixels** to a longest edge of 4096 pixels, without transparency or
+  animation, because public media refuses larger photos. A side of more than 30,000 pixels counts too. It needs the asset's `width`
+  and `height`, which the Expo image picker gives.
+- **`waitForMedia` waits up to two minutes by default**, from one, because very large images take longer to process. Set
+  `timeoutMs` to change it.
+- The comments of `PublicSearchOptions` say how to get the next page: add the number of results you received to `offset`.
+- The README names `MEMBERSHIP_LIMIT_REACHED` among the codes of a `409`.
+- **Built and tested against SDK 1.1.0.** The SDK stays a peer dependency (`>=0.9.0`).
+
+### Fixed
+
+- **A sign-out that is still running no longer ends the next sign-in.** `signIn` of the Cognito provider waits for it, for at most 10
+  seconds, and then rejects with `NETWORK_ERROR`.
+- **Signing in directly after signing out no longer fails.** `signIn` of the Cognito provider now starts at least one second after the
+  last sign-out was answered. Cognito can otherwise end the new session together with the old one.
+- **Two sign-ins no longer overlap.** `signIn` of the Cognito provider waits for an earlier one, for at most 10 seconds, and then
+  rejects with `NETWORK_ERROR`. A sign-in that was followed by a newer one or by a sign-out rejects with `ACCOUNT_CHANGED`, and its
+  session is ended; an app can ignore that error there.
+- **A first read of the user that is answered late no longer replaces someone who signed in meanwhile.**
+- **Sign out ends your other sign-ins after a break, too.** With the Cognito provider, if the app had been idle long enough for its
+  access token to expire (an hour by default), `signOut` signed you out of that app only, and your sign-ins elsewhere stayed active.
+
 ## 1.0.0 — 2026-12-24
 
 ### Added

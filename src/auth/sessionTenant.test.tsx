@@ -212,7 +212,7 @@ describe('a switch in another tab', () => {
     await openTab();
     clearVectrosApiTokenCache();
     switchInAnotherTab('test-a');
-    await expect(getVectrosApiToken('live-a')).rejects.toThrow(/another tenant/);
+    await expect(getVectrosApiToken('live-a')).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
   });
 
   it('an owner moving between live and test of one account: this tab stays, and keeps working', async () => {
@@ -241,7 +241,8 @@ describe('a switch in another tab', () => {
     vi.mocked(fetch).mockImplementation(((input: string, init?: RequestInit) =>
       input.endsWith('/memberships') ? until.then(() => server(input, init)) : server(input, init)) as never);
     clearVectrosApiTokenCache();
-    await act(async () => void (await getVectrosApiToken('live-a').catch(() => undefined)));
+    // Not awaited: the refusal itself waits for the memberships that are held.
+    act(() => void getVectrosApiToken('live-a').catch(() => undefined));
     vi.mocked(fetchAuthSession).mockResolvedValue({ tokens: undefined } as never);
     await act(() => tab.current.signOut());
     await act(async () => release());
@@ -308,10 +309,11 @@ describe('a switch in another tab', () => {
     rows = TEAM_MEMBER;
     const tab = await openTab();
     switchInAnotherTab('test-a');
-    refuseMemberships = 1;
+    refuseMemberships = Infinity;
     expect(await readAgain(tab)).toBe('refused');
     expect(tab.current.tenant).toBe('live-a');
 
+    refuseMemberships = 0;
     await readAgain(tab);
     await waitFor(() => expect(tab.current.tenant).toBe('test-a'));
   });
@@ -335,13 +337,10 @@ describe('a switch in another tab that meets a switch chosen here', () => {
     switchInAnotherTab('test-a');
     const release = hold('/memberships');
     clearVectrosApiTokenCache();
-    await act(async () => void (await getVectrosApiToken('live-a').catch(() => undefined)));
+    act(() => void getVectrosApiToken('live-a').catch(() => undefined));
     vi.spyOn(CognitoAuthProvider.prototype, 'setActiveTenant').mockRejectedValue(new Error('refused'));
     await act(async () => void (await tab.current.setTenant('live-b').catch(() => undefined)));
     await act(async () => release());
-    expect(tab.current.tenant).toBe('live-a');
-
-    await readAgain(tab);
     await waitFor(() => expect(tab.current.tenant).toBe('test-a'));
     await waitFor(() => expect(tab.current.page.data).toBe('st-test-a'));
   });
@@ -377,19 +376,19 @@ describe('mintPartnerApiToken', () => {
     expect(forcedRefreshes()).toBe(1);
   });
 
-  it('a mismatch that stays is refused after one refresh and two requests, with no later retry', async () => {
+  it('a mismatch that stays is refused after one refresh, before any request, with no later retry', async () => {
     rows = [row('live-a', 'SUB_USER'), row('test-a', 'SUB_USER')];
     makeProvider();
     vi.useFakeTimers();
     try {
-      const refused = expect(getVectrosApiToken('test-a')).rejects.toThrow(/another tenant/);
+      const refused = expect(getVectrosApiToken('test-a')).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
       await vi.advanceTimersByTimeAsync(5000);
       await refused;
     } finally {
       vi.useRealTimers();
     }
     expect(forcedRefreshes()).toBe(1);
-    expect(count('/scoped-token')).toBe(2);
+    expect(count('/scoped-token')).toBe(0);
   });
 
   it('accepts an answer that names no tenant (an older server)', async () => {
@@ -431,7 +430,7 @@ describe('listAppContexts', () => {
 
   it('refuses another account\'s tenant instead of listing the session\'s own under its name', async () => {
     rows = [...rows, row('live-b', 'OWNER')];
-    await expect(makeProvider().listAppContexts('live-b')).rejects.toThrow(/another tenant/);
+    await expect(makeProvider().listAppContexts('live-b')).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
     expect(count('/app-contexts')).toBe(0);
   });
 

@@ -302,7 +302,7 @@ export async function uploadMedia(client: MediaClient, input: UploadMediaInput):
 const SETTLED_STATES = new Set(['READY', 'PUBLISHED', 'REJECTED']);
 
 export interface WaitForMediaOptions {
-  /** How long to keep checking, in milliseconds. Default 60000. */
+  /** How long to keep checking, in milliseconds. Default 120000. */
   readonly timeoutMs?: number | undefined;
   /** The pause between checks, in milliseconds. Default 1000. */
   readonly intervalMs?: number | undefined;
@@ -342,7 +342,7 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
  * read.
  */
 export async function waitForMedia(client: MediaClient, documentId: string, options: WaitForMediaOptions = {}): Promise<MediaStatus> {
-  const timeoutMs = options.timeoutMs ?? 60_000;
+  const timeoutMs = options.timeoutMs ?? 120_000;
   const intervalMs = options.intervalMs ?? 1_000;
   const { signal } = options;
   const deadline = Date.now() + timeoutMs;

@@ -57,6 +57,15 @@ export interface CurrentTenantContextValue {
    * the tenancy adapter as a second, separate prop of their own.
    */
   readonly getActivePartnerUserId: () => Promise<string | null>;
+  /**
+   * The ID token, for a request you make to the Developer API on behalf of the
+   * account on screen. Rejects with `AuthError('ACCOUNT_CHANGED')` when the
+   * sign-in is on another account, is someone else's, or, for a member who isn't
+   * the owner, is on the account's other tenant; the provider then moves to what
+   * the sign-in names. An owner's token can name the account's other tenant, so
+   * name the one you mean in the request. Null when there is no session.
+   */
+  readonly getAccountIdToken: () => Promise<string | null>;
   /** Pass-through to the injected `tenancyProvider`'s method of the same name. */
   readonly listAppContexts: (
     tenantId: TenantId,
@@ -87,6 +96,7 @@ export function useCurrentTenant(): CurrentTenantContextValue {
     loading: false,
     activeMembership: null,
     getActivePartnerUserId: async () => null,
+    getAccountIdToken: async () => null,
     listAppContexts: async () => [],
     checkUserExists: async () => ({ exists: false, isMe: false }),
     linkInvitation: async () => {

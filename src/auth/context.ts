@@ -11,6 +11,7 @@
 import { createContext } from 'react';
 
 import type {
+  AccountReadResult,
   AuthUser,
   ChangePasswordInput,
   ConfirmForgotPasswordInput,
@@ -50,6 +51,22 @@ export interface AuthContextValue {
   readonly isAuthenticated: boolean;
   readonly signOut: () => Promise<void>;
   readonly getIdToken: () => Promise<string | null>;
+  /**
+   * Reads the signed-in user again and shows the answer. When the read fails, the result has
+   * `accountRead: 'FAILED'` and the user on screen stays, if the provider has
+   * `lastAccountRead`; without it a failed read looks like nobody being signed in. Use it for a "Try again" after a
+   * sign-in whose result has `accountRead: 'FAILED'`, or when `userReadFailed` is true.
+   * `<AuthProvider>` always supplies it; it is optional so that a value you build yourself
+   * needs no change.
+   */
+  readonly reloadUser?: () => Promise<AccountReadResult>;
+  /**
+   * True while the user could not be read, after a sign-in or as the app was opened, although
+   * they may be signed in: `user` is then null. It ends when a sign-in or sign-out
+   * begins, or `reloadUser` gets an answer. Needs a provider with `lastAccountRead`; optional
+   * for the same reason as `reloadUser`.
+   */
+  readonly userReadFailed?: boolean;
 
   // Embedded-credential methods — present only for an embedded-mode provider
   // (e.g. CognitoAuthProvider). signIn/confirmSignIn re-fetch the user via

@@ -8,7 +8,7 @@
 // the session really is in.
 // ---------------------------------------------------------------------------
 
-import { AuthError } from './errors';
+import { accountChangedError } from './activeAccount';
 import type { TenantId, TenantMembership } from './types';
 
 const listeners = new Set<() => void>();
@@ -24,14 +24,6 @@ export function onSessionTenantReported(listener: () => void): () => void {
   return () => void listeners.delete(listener);
 }
 
-/** The session acts in another tenant than the page asked for. Asking again changes nothing. */
-export class SessionTenantMismatchError extends AuthError {
-  constructor() {
-    super('UNKNOWN', 'Your session is now in another tenant. The request was not made for this one.');
-    Object.setPrototypeOf(this, SessionTenantMismatchError.prototype);
-  }
-}
-
 /** Whether a token was minted for another tenant. An answer that names no tenant is accepted. */
 export function isForeignTenant(requested: TenantId, minted: TenantId | undefined): boolean {
   return minted !== undefined && minted !== requested;
@@ -41,7 +33,7 @@ export function isForeignTenant(requested: TenantId, minted: TenantId | undefine
 export function assertMintedTenant(requested: TenantId, minted: TenantId | undefined): void {
   if (!isForeignTenant(requested, minted)) return;
   reportSessionTenant();
-  throw new SessionTenantMismatchError();
+  throw accountChangedError();
 }
 
 /**
@@ -64,5 +56,5 @@ export function assertSessionAccount(
   const session = accountOf(sessionTenant);
   if (!requested || session === '' || session === requested) return;
   reportSessionTenant();
-  throw new SessionTenantMismatchError();
+  throw accountChangedError();
 }

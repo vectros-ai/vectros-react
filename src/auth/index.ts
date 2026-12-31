@@ -81,6 +81,7 @@ export type {
   EmbeddedCredentialAuth,
   HostedRedirectAuth,
   VectrosTenancyProvider,
+  AccountReadResult,
   AuthUser,
   ChangePasswordInput,
   ConfirmForgotPasswordInput,

@@ -36,7 +36,7 @@
 // wires.
 // ---------------------------------------------------------------------------
 
-import { useId, useState } from 'react';
+import { useContext, useId, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router';
 import { FormattedMessage, useIntl } from 'react-intl';
@@ -46,6 +46,7 @@ import { FormattedMessage, useIntl } from 'react-intl';
 // is resolved. Deep imports also tree-shake more reliably in production builds.
 import MenuIcon from '@mui/icons-material/Menu';
 import {
+  Alert,
   AppBar,
   Avatar,
   Box,
@@ -61,6 +62,7 @@ import {
   ListItemText,
   Menu,
   MenuItem,
+  Snackbar,
   Toolbar,
   Typography,
 } from '@mui/material';
@@ -69,6 +71,7 @@ import { useAuth } from '../auth';
 import { useCurrentTenant } from '../auth';
 import { ScopeGate } from '../auth';
 import type { TenantId } from '../auth';
+import { RefusedWriteContext } from '../auth/accountFollow';
 
 const DRAWER_WIDTH = 220;
 
@@ -305,6 +308,9 @@ export function AppLayout({
   // tenant. Gated on `loading` only — NOT on success — so the identity-level
   // landing page stays resilient if the memberships read fails.
   const { loading: tenantLoading } = useCurrentTenant();
+  // A change that was not sent because the account was switched elsewhere. Its page is
+  // gone with the old account, so the shell says it.
+  const refusedWrite = useContext(RefusedWriteContext);
   const navigate = useNavigate();
   const intl = useIntl();
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
@@ -556,6 +562,13 @@ export function AppLayout({
           </Container>
         </Box>
       </Box>
+
+      {/* Stays until closed: the user did not make this change of account here. */}
+      <Snackbar open={refusedWrite.refused} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
+        <Alert severity="error" onClose={refusedWrite.dismiss}>
+          <FormattedMessage id="auth.errors.ACCOUNT_CHANGED" />
+        </Alert>
+      </Snackbar>
     </Box>
   );
 }

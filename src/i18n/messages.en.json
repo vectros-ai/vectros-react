@@ -1,4 +1,11 @@
 {
+  "auth.accountNotLoaded.backToSignIn": "Back to sign in",
+  "auth.accountNotLoaded.failed": "You are signed in, but we could not load your account. Try again. If this keeps happening, contact support.",
+  "auth.accountNotLoaded.signedOut": "Your sign-in has expired. Go back and sign in again.",
+  "auth.accountNotLoaded.title": "Sign in",
+  "auth.accountNotLoaded.tryAgain": "Try again",
+  "auth.errors.ACCOUNT_CHANGED": "Your active account changed, so this request was not sent. Check which account you are in, then try again.",
+  "auth.errors.MEMBERSHIP_INACTIVE": "Your access to that tenant is not active. Ask an account owner to restore it.",
   "error.requestId": "Reference ID: {requestId}",
   "layout.account": "Account",
   "layout.loadingSession": "Loading session",

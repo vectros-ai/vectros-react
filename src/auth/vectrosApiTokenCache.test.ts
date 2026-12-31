@@ -575,8 +575,8 @@ describe('getVectrosApiToken — a token for another tenant', () => {
       tenantId: 'tnt_test',
     }));
     setPartnerApiTokenMinter(minter);
-    await expect(getVectrosApiToken('tnt_live')).rejects.toThrow(/another tenant/);
-    await expect(getVectrosApiToken('tnt_live')).rejects.toThrow(/another tenant/);
+    await expect(getVectrosApiToken('tnt_live')).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
+    await expect(getVectrosApiToken('tnt_live')).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
     expect(minter).toHaveBeenCalledTimes(2); // once per call: the first answer was not kept
   });
 

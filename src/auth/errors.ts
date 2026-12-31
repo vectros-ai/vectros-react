@@ -52,6 +52,20 @@ export type AuthErrorCode =
    * it. The remedy is "sign in instead," not "try a different password."
    */
   | 'USER_ALREADY_EXISTS'
+  /**
+   * `setActiveTenant` was refused because the caller's membership in that
+   * tenant is not active (for example, suspended). Retrying does not help
+   * until the membership is restored.
+   */
+  | 'MEMBERSHIP_INACTIVE'
+  /**
+   * A request was not completed because the signed-in account changed: the user
+   * moved to another account, someone else signed in, or a member who isn't the
+   * owner moved between live and test. `CurrentTenantProvider` moves to what the
+   * sign-in names. Also a sign-in overtaken by a newer sign-in or by a sign-out;
+   * it may have been sent already.
+   */
+  | 'ACCOUNT_CHANGED'
   | 'UNKNOWN';
 
 /**

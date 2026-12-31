@@ -9,7 +9,9 @@
 // It refuses what does not belong on a public client:
 //   - any credential that is not a publishable key (an `sk_`, `ssk_` or `st_` credential must never reach a page);
 //   - a server key (`pubs_...`) without its server secret, a server key inside a browser page, a Web Worker or a
-//     React Native app, and a server key whose baseUrl is not https: (plain http: only to localhost).
+//     React Native app, and a server key whose baseUrl is not https: (plain http: only to localhost);
+//   - the token secret of a browser key that requires tokens: signing stays on the app's server, and the client only
+//     carries the visitor's token (`getToken`, `visitor`).
 //
 // Failed reads throw the SDK's errors unchanged; read them with `statusCodeOf` and `errorCodeOf` from this
 // package (a 404 is the uniform "no such public record", a 429 carries Retry-After, a 503 carries an errorCode
@@ -18,11 +20,17 @@
 
 import { VectrosClient, type Vectros } from '@vectros-ai/sdk';
 
+import { errorCodeOf, statusCodeOf } from '../lib/apiError';
+import { decodeJwtClaims } from '../lib/jwtClaims';
+
 /** The production API. Pass `baseUrl` for another environment. */
 export const DEFAULT_PUBLIC_BASE_URL = 'https://api.vectros.ai';
 
 /** The header a server key's secret travels in. */
 export const PUBLIC_SERVER_SECRET_HEADER = 'X-Vectros-Public-Server-Secret';
+
+/** The header a visitor's token travels in, for a browser key that requires tokens. */
+export const PUBLIC_TOKEN_HEADER = 'X-Vectros-Public-Token';
 
 export interface PublicClientOptions {
   /** A publishable app key: `pub_...` (browser) or `pubs_...` (server, with `serverSecret`). */
@@ -31,6 +39,13 @@ export interface PublicClientOptions {
   baseUrl?: string;
   /** A server key's secret, returned when the key was issued, and again to a retry that repeats the same `Idempotency-Key`. Server-side code only. */
   serverSecret?: string;
+  /**
+   * For a browser key that requires tokens: returns the visitor's token, signed by your server. The client calls it before the first read
+   * and again when the token has expired. Needs `visitor`.
+   */
+  getToken?: () => string | Promise<string>;
+  /** The visitor the tokens are for: the `rk` your server puts in them. It keeps each visitor's cached answers apart. Needs `getToken`. */
+  visitor?: string;
   /** A fetch implementation, for runtimes without a global one. */
   fetch?: typeof fetch;
   /** Retries on a 429 or 5xx answer (the SDK's default when omitted). */
@@ -106,9 +121,9 @@ export interface PublicNear {
  * runs from its first millisecond to its last, `T23:59:59.999Z`. In JavaScript, `new Date().toISOString()` gives a moment in this spelling,
  * and `new Date('2026-11-20T00:00:00.000Z').toISOString()` is the first moment of 20 November UTC; the last is `2026-11-20T23:59:59.999Z`.
  * If the type sets `publicView.cacheSeconds` above 0, the edge cache keeps the answer to an identical search for up to that long. A page
- * flagged `incompleteResults` that has no results, or that a search limit cut short, is not cached. A bound that changes on every request,
- * such as the current millisecond, makes every search different, so it never hits the cache. Round such a bound, for example to the start
- * of the hour.
+ * flagged `incompleteResults` is cached only if it has results and is flagged because more than 2,000 index entries match. A bound that
+ * changes on every request, such as the current millisecond, makes every search different, so it never hits the cache. Round such a bound,
+ * for example to the start of the hour.
  */
 export interface PublicRange {
   from?: string | number;
@@ -221,7 +236,7 @@ export interface PublicSearchOptions {
   sortBy?: string;
   /** `'asc'` (the default) or `'desc'`. Needs `sortBy`. */
   order?: 'asc' | 'desc';
-  /** How many results to skip, 0 to 200. */
+  /** How many results to skip, 0 to 200. For the next page, add the number of results you received to this value. */
   offset?: number;
   /** Page size, 1 to 40. */
   limit?: number;
@@ -233,7 +248,7 @@ export interface PublicRequestOptions {
 }
 
 export interface PublicClient {
-  /** Which app context and API this client reads: part of every cache key the hooks use. */
+  /** Which app context and API this client reads, and for which visitor: part of every cache key the hooks use. */
   readonly id: string;
   /** One public record by its public id. A missing, unpublished or foreign record is the same 404. */
   get(type: string, publicId: string, options?: PublicRequestOptions): Promise<PublicRecord>;
@@ -291,6 +306,61 @@ function assertSecretTransport(baseUrl: string): void {
   throw new TypeError('A server key sends its secret only to an https: baseUrl (plain http: only to localhost).');
 }
 
+const TOKEN_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+/** Waits for the token, or ends with the signal's reason when the read is aborted first. The token request goes on: other reads may wait for it. */
+function unlessAborted(token: Promise<string>, signal: AbortSignal | undefined): Promise<string> {
+  if (!signal) return token;
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason ?? new Error('aborted'));
+    if (signal.aborted) return stop();
+    signal.addEventListener('abort', stop, { once: true });
+    void token.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+/**
+ * Runs each read with the visitor's token. Reads that start together share one token request, and the token is kept until the API says that
+ * it has expired; then one new token is asked for and the read is tried once more. Every other failure goes to the caller.
+ *
+ * A token that names another visitor is never sent. That is a guard against mixing visitors (somebody else signed in meanwhile), so that no
+ * answer is cached under the wrong one. It does not check the signature: only the API can say whether a token is genuine.
+ */
+function tokenReads(
+  getToken: () => string | Promise<string>,
+  visitor: string,
+): <T>(read: (headers: Record<string, string>) => Promise<T>, signal?: AbortSignal) => Promise<T> {
+  let current: Promise<string> | undefined;
+  const request = (): Promise<string> => {
+    const asked = (async () => {
+      const token: unknown = await getToken();
+      const rk = typeof token === 'string' && TOKEN_SHAPE.test(token) ? decodeJwtClaims(token)?.rk : undefined;
+      // the value itself stays out of the message: it can be an error page, or somebody's token
+      if (typeof rk !== 'string') throw new TypeError('getToken did not return a token.');
+      if (rk !== visitor) throw new Error('getToken returned a token for another visitor. Create a new client when the visitor changes.');
+      return token as string;
+    })();
+    current = asked;
+    // a failed request is not kept: the next read asks again
+    asked.catch(() => {
+      if (current === asked) current = undefined;
+    });
+    return asked;
+  };
+  return async (read, signal) => {
+    const used = current ?? request();
+    const token = await unlessAborted(used, signal);
+    try {
+      return await read({ [PUBLIC_TOKEN_HEADER]: token });
+    } catch (err) {
+      if (statusCodeOf(err) !== 403 || errorCodeOf(err) !== 'PUBLIC_TOKEN_EXPIRED') throw err;
+    }
+    // another read may have asked for the new token already
+    const next = current !== undefined && current !== used ? current : request();
+    return read({ [PUBLIC_TOKEN_HEADER]: await unlessAborted(next, signal) });
+  };
+}
+
 function toRecord(r: Vectros.PublicRecordResponse): PublicRecord {
   return {
     publicId: r.publicId ?? '',
@@ -334,6 +404,16 @@ export function createPublicClient(options: PublicClientOptions): PublicClient {
   if (serverKey && isClientRuntime()) {
     throw new TypeError('A server key and its secret must stay on your server; in a web page or an app, use a browser key (pub_...).');
   }
+  if ('tokenSecret' in options) {
+    throw new TypeError('createPublicClient does not take a token secret: keep it on your server, sign the tokens there, and pass getToken.');
+  }
+  const { getToken, visitor } = options;
+  if (serverKey && (getToken !== undefined || visitor !== undefined)) {
+    throw new TypeError('getToken and visitor belong to a browser key (pub_...), not a server key.');
+  }
+  if ((getToken === undefined) !== (visitor === undefined)) throw new TypeError('getToken and visitor go together: pass both or neither.');
+  if (getToken !== undefined && typeof getToken !== 'function') throw new TypeError('getToken is a function that returns the token.');
+  if (visitor !== undefined && (typeof visitor !== 'string' || visitor === '')) throw new TypeError("visitor is the token's rk, a string that is not empty.");
   const baseUrl = (options.baseUrl ?? DEFAULT_PUBLIC_BASE_URL).replace(/\/+$/, '');
   if (serverKey) assertSecretTransport(baseUrl);
 
@@ -347,25 +427,32 @@ export function createPublicClient(options: PublicClientOptions): PublicClient {
   const reads = (sdk as { public?: VectrosClient['public'] }).public;
   if (!reads) throw new Error('createPublicClient needs @vectros-ai/sdk 0.50.0 or later (the anonymous public reads).');
 
+  const withToken: <T>(read: (headers: Record<string, string> | undefined) => Promise<T>, signal?: AbortSignal) => Promise<T> =
+    getToken !== undefined && visitor !== undefined ? tokenReads(getToken, visitor) : (read) => read(undefined);
+
   const list: PublicClient['list'] = async (type, listOptions, requestOptions) => {
     const entries = Object.entries(listOptions.by ?? {});
     if (entries.length !== 1) throw new TypeError('list takes exactly one lookup field in `by`, for example { city: "Lisbon" }.');
     const [field, value] = entries[0] as [string, string | number | boolean];
     if (field === 'k' || field === 'limit' || field === 'cursor') throw new TypeError(`'${field}' cannot be a list field.`);
-    const page = await reads.listPublicRecords(
+    const page = await withToken((headers) => reads.listPublicRecords(
       { type, k: key, ...(listOptions.limit !== undefined ? { limit: listOptions.limit } : {}), ...(listOptions.cursor ? { cursor: listOptions.cursor } : {}) },
-      { queryParams: { [field]: String(value) }, ...(requestOptions?.abortSignal ? { abortSignal: requestOptions.abortSignal } : {}) },
-    );
+      {
+        queryParams: { [field]: String(value) },
+        ...(headers ? { headers } : {}),
+        ...(requestOptions?.abortSignal ? { abortSignal: requestOptions.abortSignal } : {}),
+      },
+    ), requestOptions?.abortSignal);
     return { data: (page.data ?? []).map(toRecord), nextCursor: page.nextCursor ?? null };
   };
 
   return {
-    id: `${baseUrl}|${key}`,
+    id: visitor === undefined ? `${baseUrl}|${key}` : `${baseUrl}|${key}|${visitor}`,
     async get(type, publicId, requestOptions) {
-      const r = await reads.getPublicRecord(
+      const r = await withToken((headers) => reads.getPublicRecord(
         { type, publicId, k: key },
-        requestOptions?.abortSignal ? { abortSignal: requestOptions.abortSignal } : undefined,
-      );
+        { ...(headers ? { headers } : {}), ...(requestOptions?.abortSignal ? { abortSignal: requestOptions.abortSignal } : {}) },
+      ), requestOptions?.abortSignal);
       return toRecord(r);
     },
     list,
@@ -387,7 +474,7 @@ export function createPublicClient(options: PublicClientOptions): PublicClient {
         throw new TypeError('highlight is true or false.');
       }
       const near = searchOptions.near;
-      const page = await reads.searchPublicRecords(
+      const page = await withToken((headers) => reads.searchPublicRecords(
         {
           type,
           k: key,
@@ -401,6 +488,7 @@ export function createPublicClient(options: PublicClientOptions): PublicClient {
             : {}),
         },
         {
+          ...(headers ? { headers } : {}),
           ...(requestOptions?.abortSignal ? { abortSignal: requestOptions.abortSignal } : {}),
           // `sortBy`, `order`, `textMode`, `slop`, `stopwords`, `stemming`, `highlight`, `minSimilarity`, `minTextRelevance`, `publishedAfter`, `publishedBefore` and `unlocated`
           // ride the raw query parameters, as the filters do: the generated request type of an older SDK does not name them
@@ -431,7 +519,7 @@ export function createPublicClient(options: PublicClientOptions): PublicClient {
               }
             : {}),
         },
-      );
+      ), requestOptions?.abortSignal);
       return { data: (page.data ?? []).map(toRecord), hasMore: page.hasMore ?? false, ...(page.incompleteResults !== undefined ? { incompleteResults: page.incompleteResults } : {}) };
     },
   };

@@ -209,6 +209,22 @@ describe('waitForMedia', () => {
     controller.abort(new Error('stopped'));
     await expect(pending).rejects.toThrow('stopped');
   });
+
+  it('waits two minutes by default', async () => {
+    const client: MediaClient = { documents: { uploadDocument: vi.fn(), getDocument: vi.fn(async () => ({ media: { state: 'PROCESSING' } })) } };
+    vi.useFakeTimers();
+    try {
+      let result: unknown;
+      void waitForMedia(client, 'doc_1', { intervalMs: 10_000 }).then((r) => (result = r));
+      await vi.advanceTimersByTimeAsync(109_000);
+      expect(result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(result).toEqual({ settled: false, media: { state: 'PROCESSING' } });
+      expect(client.documents.getDocument).toHaveBeenCalledTimes(13);   // at 0, 10, ... 120 s
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('uploadMedia: review cases', () => {

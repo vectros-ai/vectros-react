@@ -36,6 +36,13 @@ so they look and behave the same without copy-paste:
   `CurrentTenantProvider` with the `useCurrentTenant` hook hold the memberships and the active tenant
   such a switcher reads and changes. The app bar also takes `appBarStart`, a node rendered on its left
   (an app name, a breadcrumb or a page title), and `appBarDense`, which shortens the bar from 64px to 48px.
+  Put the active tenant in the key of every query that reads tenant data, for example `['records', tenant]`.
+  Without it, your app can show the old tenant's data after a move between live and test, and a save can write
+  that data to the new one.
+  Also give a page that holds such data in a form a `key` with the tenant, so that it starts again after a move.
+  `AccountNotLoaded` is the screen to show when a user's account could not be loaded, after an accepted
+  sign-in or when the app opens. Of the built-in auth providers, only the Cognito one reports this; the
+  Auth0 and Expo ones do not.
 - **API-error handling** — `ApiErrorAlert` (renders a Vectros API error consistently, including its
   request id) and `RequestIdCaption`, plus the `extractErrorMessage`/`extractRequestId`/
   `statusCodeOf`/`isVersionConflict`/`errorCodeOf` helpers they're built on — pull an error's
@@ -43,7 +50,7 @@ so they look and behave the same without copy-paste:
   out of any Vectros SDK error without hand-rolling the same extraction per app. `isVersionConflict`
   is a status test only: it is true for any 409. On a record or document update a 409 usually means the item
   changed while your update was in flight (`VERSION_CONFLICT`), whether or not you sent `expectedVersion`; it can
-  also be `SUBJECT_ERASURE_IN_PROGRESS` (an erasure of the data's owner is running, so retrying does not help) or,
+  also be `MEMBERSHIP_LIMIT_REACHED`, `SUBJECT_ERASURE_IN_PROGRESS` (an erasure of the data's owner is running, so retrying does not help) or,
   on a document, `PUBLIC_MEDIA_TYPE_CHANGE_NOT_ALLOWED`. Other routes answer
   409 for other reasons, such as deleting a schema that records, documents, users or entities still use. `errorCodeOf` is what separates two causes a status test
   cannot: `VERSION_CONFLICT` (reload and retry) and `RESOURCE_IN_USE` (retrying the identical request
@@ -66,7 +73,7 @@ so they look and behave the same without copy-paste:
     a failure with no response, such as a network error.
   - `errorCode` is the API's own machine-readable code from the error response (for example
     `RATE_LIMITED`), when the response names one. Many 4xx responses carry only a message, so
-    `undefined` means the API did not name a cause. Treat an unrecognised value as unknown.
+    `undefined` means the API did not name a cause. Treat an unrecognized value as unknown.
   - `detail` is the API's own client-facing message from the error response (for example "Your pre-paid
     inference balance is busy with other concurrent requests. This is not a shortage: retry in a moment."),
     without the SDK's wrapper text. It is `undefined` for a stream `error` event and when the response
@@ -84,7 +91,11 @@ so they look and behave the same without copy-paste:
   `highlight: true` adds `highlights` to each result: for each text field holding a word of `q`, the matched words as `[start, end]` pairs, so `value.slice(start, end)` is the word.
   It takes only a publishable key and refuses an `sk_`, `ssk_` or `st_` credential; a server key (`pubs_...`) needs its
   `serverSecret`, is refused in a browser page, a Web Worker or a React Native app, and sends its secret only to an
-  `https:` base URL (plain `http:` only to localhost). Failed reads throw the SDK's errors (read them with
+  `https:` base URL (plain `http:` only to localhost).
+  For a key that requires tokens (API 1.1.0 or later), pass `getToken`, a function that returns the visitor's token from your server, and `visitor`, the
+  token's `rk`. The client sends the token with every read, and gets a new one and retries once when it has expired. The hooks cache
+  each visitor's answers separately. The token secret stays on your server: the client does not accept it.
+  Failed reads throw the SDK's errors (read them with
   `statusCodeOf` and `errorCodeOf`). `usePublicRecord` and `usePublicList` wrap it in TanStack Query. It is its own
   entry because it is the one part of this package that loads `@vectros-ai/sdk` at runtime: `/core` stays type-only on
   the SDK. The package's `@vectros-ai/sdk` peer range stays `>=0.9.0`, so installing it does not force an SDK
@@ -94,7 +105,7 @@ so they look and behave the same without copy-paste:
   `requiredHeaders` with the PUT, and refuses a HEIC or HEIF file before any request with the API's own code,
   `MEDIA_FORMAT_NOT_ACCEPTED` (`convertTo: 'image/jpeg'`). `prepareMediaForUpload(asset, { imageManipulator })`
   re-saves a picked or captured HEIC photo as JPEG on a React Native device (the app passes its own
-  `expo-image-manipulator` module in), and can make a photo smaller to fit a `maxBytes`. `waitForMedia` reads the
+  `expo-image-manipulator` module in), makes a photo of more than 65 megapixels smaller, and can make a photo smaller to fit a `maxBytes`. `waitForMedia` reads the
   image until it is processed. Failures are a `MediaUploadError` with a stable `code`. The full guide is
   [Public media](https://docs.vectros.ai/guides/data-model/public-media).
 - **Schema-driven record UI** — `RecordFormFields` renders a typed input per schema field

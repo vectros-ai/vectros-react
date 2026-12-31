@@ -12,7 +12,7 @@
 // transport keeps yielding.
 // ---------------------------------------------------------------------------
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 
 import {
   INITIAL_INFERENCE_STREAM_STATE,
@@ -24,6 +24,8 @@ import type {
   InferenceStreamEvent,
   InferenceStreamState,
 } from './inferenceStream';
+import { RefusedWriteContext } from '../auth/accountFollow';
+import { isAccountChanged } from '../auth/activeAccount';
 import { errorCodeOf, extractErrorMessage, statusCodeOf } from '../lib/apiError';
 
 /**
@@ -50,6 +52,7 @@ export function useInferenceStream(): UseInferenceStream {
   const [state, setState] = useState<InferenceStreamState>(INITIAL_INFERENCE_STREAM_STATE);
   const controllerRef = useRef<AbortController | null>(null);
   const runIdRef = useRef(0);
+  const { begin: beginAction } = useContext(RefusedWriteContext);
 
   // Abort the in-flight request + invalidate its iteration (stale-run guard).
   const stop = useCallback((): void => {
@@ -66,6 +69,7 @@ export function useInferenceStream(): UseInferenceStream {
       runIdRef.current += 1;
       const myRunId = runIdRef.current;
       setState(startedInferenceStreamState());
+      const reportRefused = beginAction();
 
       void (async () => {
         try {
@@ -76,6 +80,9 @@ export function useInferenceStream(): UseInferenceStream {
           }
         } catch (err) {
           if (runIdRef.current !== myRunId) return; // cancelled — swallow
+          // The account was switched elsewhere: this page is about to be replaced, so the
+          // shell tells the user that the question was not sent.
+          if (isAccountChanged(err)) reportRefused();
           const message = err instanceof Error ? err.message : 'Inference stream failed.';
           const status = statusCodeOf(err);
           const errorCode = errorCodeOf(err);
@@ -93,7 +100,7 @@ export function useInferenceStream(): UseInferenceStream {
         }
       })();
     },
-    [stop],
+    [stop, beginAction],
   );
 
   const cancel = useCallback((): void => {

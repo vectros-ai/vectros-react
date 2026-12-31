@@ -7,7 +7,8 @@ import { useAuth } from '../useAuth';
 
 import { AuthError } from '../errors';
 import { __resetVectrosApiTokenCacheForTest, getVectrosApiToken, setPartnerApiTokenMinter } from '../vectrosApiTokenCache';
-import { ExpoAuthProvider, SECURE_STORE_CHUNK_CHARS, decodeJwtClaims } from './expo';
+import { ExpoAuthProvider, SECURE_STORE_CHUNK_CHARS } from './expo';
+import { decodeJwtClaims } from '../../lib/jwtClaims';
 import type {
   ExpoAuthSessionModule,
   ExpoAuthSessionResult,

@@ -12,6 +12,7 @@ export {
   formatCoordinate,
   DEFAULT_PUBLIC_BASE_URL,
   PUBLIC_SERVER_SECRET_HEADER,
+  PUBLIC_TOKEN_HEADER,
 } from './public/publicClient';
 export type {
   PublicClient,

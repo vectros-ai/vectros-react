@@ -61,8 +61,9 @@
 // broader read/write reach.
 // ---------------------------------------------------------------------------
 
+import { accountChangedError, isAccountChanged } from './activeAccount';
 import { AuthError } from './errors';
-import { assertMintedTenant, SessionTenantMismatchError } from './sessionTenant';
+import { assertMintedTenant } from './sessionTenant';
 import type { TenantId } from './types';
 
 /**
@@ -228,8 +229,40 @@ const limitedUntilMs = new Map<string, number>();
 /** The longest a server's `Retry-After` is honoured locally (the token exchange's longest window is an hour). */
 const MAX_LIMIT_COOLDOWN_MS = 60 * 60 * 1000;
 let cacheGeneration = 0;
+/** The generation that began because the account changed, if the last clear was for that reason. */
+let accountChangeGeneration: number | null = null;
 let minter: PartnerApiTokenMinter | null = null;
 let assumer: PartnerApiTokenAssumer | null = null;
+
+/**
+ * Keeps cached bearers to the account the user is signed in to. A cached bearer
+ * outlives a switch made in another tab or app, so each use of one is checked;
+ * a mint is checked by the minter, on the very ID token it sends.
+ * CurrentTenantProvider registers it. Internal: not exported from the barrel.
+ */
+export interface AccountGuard {
+  /** Rejects with `ACCOUNT_CHANGED` when the sign-in no longer matches `tenantId`. */
+  readonly check: (tenantId: TenantId) => Promise<void>;
+  /** Called when a bearer was refused with `ACCOUNT_CHANGED`. */
+  readonly onRefused: () => void;
+}
+let accountGuard: AccountGuard | null = null;
+
+/** Register the guard. Returns the function that removes it. */
+export function setAccountGuard(guard: AccountGuard): () => void {
+  accountGuard = guard;
+  return () => {
+    if (accountGuard === guard) accountGuard = null;
+  };
+}
+
+/** The error for a bearer dropped by a clear that happened while it was being prepared. */
+function droppedError(): Error {
+  // A change waiting on it must learn that it was not sent, and why.
+  return accountChangeGeneration === cacheGeneration
+    ? accountChangedError()
+    : new Error('Session cleared during Vectros API token mint; discarding result.');
+}
 
 /**
  * Composite cache key for a (tenant, context[, namespace, value]) slot. The
@@ -301,7 +334,19 @@ export function getVectrosApiToken(
   const now = Date.now();
   const cachedToken = cachedTokens.get(key);
   if (cachedToken && (cachedExpiriesMs.get(key) ?? 0) > now + REFRESH_BEFORE_MS) {
-    return Promise.resolve(cachedToken);
+    const guard = accountGuard;
+    if (!guard) return Promise.resolve(cachedToken);
+    const generation = cacheGeneration;
+    return guard.check(tenantId).then(
+      () => {
+        if (cacheGeneration !== generation) throw droppedError();
+        return cachedToken;
+      },
+      (e: unknown) => {
+        if (isAccountChanged(e)) guard.onRefused();
+        throw e;
+      },
+    );
   }
 
   // Join an in-flight mint for this slot if one is already running. The
@@ -334,7 +379,17 @@ export function getVectrosApiToken(
    * below actually starts (still synchronous up to here, so the in-flight
    * Map.set above happens before any await).
    */
-  const fetchFresh = (): Promise<{
+  const fetchFresh = async (): Promise<{
+    readonly token: string;
+    readonly expiresAtMs: number;
+    readonly resolvedScope?: PartnerApiResolvedScope;
+  }> => {
+    const fresh = await fetchUnchecked();
+    // The sign-in can have become another person's before the minter read it.
+    await accountGuard?.check(tenantId);
+    return fresh;
+  };
+  const fetchUnchecked = async (): Promise<{
     readonly token: string;
     readonly expiresAtMs: number;
     readonly resolvedScope?: PartnerApiResolvedScope;
@@ -412,14 +467,19 @@ export function getVectrosApiToken(
         ) {
           limitedUntilMs.set(key, Date.now() + Math.min(firstErr.retryAfterSeconds * 1000, MAX_LIMIT_COOLDOWN_MS));
         }
-        // Nor a session that is in another tenant: it stays there until someone switches.
-        const otherTenant = firstErr instanceof SessionTenantMismatchError;
-        if (stillUnconfigured || rateLimited || otherTenant || cacheGeneration !== generationAtStart) {
+        // Nor a refusal because the account changed: only moving to the new
+        // account, which the guard's owner does, can clear it.
+        if (isAccountChanged(firstErr)) {
+          accountGuard?.onRefused();
           throw firstErr;
+        }
+        if (stillUnconfigured || rateLimited) throw firstErr;
+        if (cacheGeneration !== generationAtStart) {
+          throw accountChangeGeneration === cacheGeneration ? droppedError() : firstErr;
         }
         await delay(SHARED_MINT_RETRY_DELAY_MS);
         if (cacheGeneration !== generationAtStart) {
-          throw firstErr;
+          throw accountChangeGeneration === cacheGeneration ? droppedError() : firstErr;
         }
         result = await fetchFresh();
       }
@@ -429,7 +489,7 @@ export function getVectrosApiToken(
       // identity/context it was minted for is no longer active. Throw the result
       // away rather than caching it for the next-logged-in user or context.
       if (cacheGeneration !== generationAtStart) {
-        throw new Error('Session cleared during Vectros API token mint; discarding result.');
+        throw droppedError();
       }
       assertMintedTenant(tenantId, result.tenantId);
 
@@ -517,6 +577,15 @@ export function clearVectrosApiTokenCache(): void {
 }
 
 /**
+ * {@link clearVectrosApiTokenCache}, because the account changed: a caller still
+ * waiting for a bearer is refused with `ACCOUNT_CHANGED`. Internal.
+ */
+export function dropTokensForAccountChange(): void {
+  clearVectrosApiTokenCache();
+  accountChangeGeneration = cacheGeneration;
+}
+
+/**
  * Test-only helper. Resets module state to a clean slate (including
  * un-registering the minter). Exported from the barrel for consuming apps' test
  * suites; runtime-safe (clear-only — it drops cached bearers and the minter, so
@@ -526,4 +595,5 @@ export function __resetVectrosApiTokenCacheForTest(): void {
   clearVectrosApiTokenCache();
   minter = null;
   assumer = null;
+  accountGuard = null;
 }

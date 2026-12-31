@@ -15,6 +15,8 @@ export * from './core';
 // UI primitives (presentational; brand/copy injected by the host app).
 export { AuthCard } from './components/AuthCard';
 export type { AuthCardProps } from './components/AuthCard';
+export { AccountNotLoaded } from './components/AccountNotLoaded';
+export type { AccountNotLoadedProps } from './components/AccountNotLoaded';
 export { PasswordField } from './components/PasswordField';
 export type { PasswordFieldProps } from './components/PasswordField';
 export { default as PasswordStrengthMeter } from './components/PasswordStrengthMeter';

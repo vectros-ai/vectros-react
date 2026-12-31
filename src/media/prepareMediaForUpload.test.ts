@@ -420,3 +420,73 @@ describe('prepareMediaForUpload: test-adequacy cases', () => {
     }
   });
 });
+
+describe('prepareMediaForUpload: photos over the pixel limit', () => {
+  const big = (width: number | undefined, height: number | undefined) => ({
+    uri: 'file:///DCIM/big.jpg', mimeType: 'image/jpeg', fileName: 'big.jpg', width, height,
+  });
+
+  it('makes a photo over 65 megapixels smaller with no option set, with either manipulator API', async () => {
+    for (const api of ['current', 'legacy'] as const) {
+      const device = fakeDevice({ uri: 'file:///DCIM/big.jpg', length: 45_000_000 }, () => 3_000_000);
+      const out = await prepareMediaForUpload(big(16320, 12240), { imageManipulator: device[api], readBytes: device.readBytes });
+      expect(device.calls).toEqual([{ uri: 'file:///DCIM/big.jpg', compress: 0.9, width: 4096, format: 'jpeg' }]);
+      expect(out).toMatchObject({ converted: true, contentType: 'image/jpeg', fileName: 'big.jpg', width: 4096 });
+    }
+  });
+
+  it('leaves a photo at exactly the limit as it is, and shrinks one a row over it', async () => {
+    const at = fakeDevice({ uri: 'file:///DCIM/big.jpg', length: 100 }, () => 50);
+    expect((await prepareMediaForUpload(big(10_000, 6_500), { imageManipulator: at.current, readBytes: at.readBytes })).converted).toBe(false);
+    expect(at.calls).toEqual([]);
+    const over = fakeDevice({ uri: 'file:///DCIM/big.jpg', length: 100 }, () => 50);
+    expect((await prepareMediaForUpload(big(10_000, 6_501), { imageManipulator: over.current, readBytes: over.readBytes })).converted).toBe(true);
+  });
+
+  it('fits the longest edge of a portrait photo, and of a strip over the side limit', async () => {
+    const portrait = fakeDevice({ uri: 'file:///DCIM/big.jpg', length: 100 }, () => 50);
+    await prepareMediaForUpload(big(12_240, 16_320), { imageManipulator: portrait.current, readBytes: portrait.readBytes });
+    expect(portrait.calls.map((c) => c.width)).toEqual([3072]);
+    const strip = fakeDevice({ uri: 'file:///DCIM/big.jpg', length: 100 }, () => 50);
+    await prepareMediaForUpload(big(40_000, 1_000), { imageManipulator: strip.current, readBytes: strip.readBytes });
+    expect(strip.calls.map((c) => c.width)).toEqual([4096]);
+  });
+
+  it('converts a HEIC photo over the limit once, already smaller', async () => {
+    const device = fakeDevice({ uri: HEIC_ASSET.uri, length: 100 }, () => 50);
+    await prepareMediaForUpload({ ...HEIC_ASSET, width: 12_240, height: 9_180 }, { imageManipulator: device.current, readBytes: device.readBytes });
+    expect(device.calls.map((c) => c.width)).toEqual([4096]);
+  });
+
+  it('with no size from the picker, checks the size of the converted HEIC and converts again when it is over', async () => {
+    const files = new Map<string, Uint8Array>([[HEIC_ASSET.uri, new Uint8Array(10)]]);
+    const widths: Array<number | undefined> = [];
+    const imageManipulator: ExpoImageManipulatorModule = {
+      manipulateAsync: async (_uri, actions) => {
+        const width = (actions?.[0] as { resize?: { width?: number } } | undefined)?.resize?.width;
+        widths.push(width);
+        files.set('file:///out.jpg', new Uint8Array([0xff, 0xd8, 0xff]));
+        return { uri: 'file:///out.jpg', width: width ?? 12_240, height: width ? Math.round(width * 0.75) : 9_180 };
+      },
+    };
+    const out = await prepareMediaForUpload(
+      { uri: HEIC_ASSET.uri, fileName: 'a.heic' },
+      { imageManipulator, readBytes: async (uri) => files.get(uri) as Uint8Array },
+    );
+    expect(widths).toEqual([undefined, 4096]);
+    expect(out.width).toBe(4096);
+  });
+
+  it('with maxBytes too, every later attempt stays within the limit', async () => {
+    const device = fakeDevice({ uri: 'file:///DCIM/big.jpg', length: 45_000_000 }, (compress, width) => Math.round((width ?? 16_320) * compress * 1000));
+    const out = await prepareMediaForUpload(big(16_320, 12_240), { imageManipulator: device.current, readBytes: device.readBytes, maxBytes: 2_000_000 });
+    expect(mediaByteLength(out.bytes)).toBeLessThanOrEqual(2_000_000);
+    expect(device.calls.map((c) => c.width)).toEqual([4096, 4096, 4096, 4096, 3072]);
+  });
+
+  it('leaves a photo of unknown size as it is', async () => {
+    const device = fakeDevice({ uri: 'file:///DCIM/big.jpg', length: 100 }, () => 50);
+    const out = await prepareMediaForUpload(big(undefined, undefined), { imageManipulator: device.current, readBytes: device.readBytes });
+    expect(out.converted).toBe(false);
+  });
+});

@@ -20,7 +20,8 @@
 //   - amplifySignOut({ global: true }) invalidates refresh tokens across
 //     ALL of the user's sessions. We default to global sign-out to defend
 //     against stolen-refresh-token replay; forks with shared-device
-//     flows may want to switch this to local-only.
+//     flows may want to switch this to local-only. It needs an access token that
+//     has not run out, and does not tell when it failed: see signOut().
 // ---------------------------------------------------------------------------
 
 import {
@@ -44,10 +45,11 @@ import {
 
 import { decodeJwt } from 'jose';
 
+import { accountChangedError, actsElsewhere } from '../activeAccount';
+import { personOf } from '../personOf';
 import { AuthError } from '../errors';
 import {
   assertMintedTenant,
-  assertSessionAccount,
   isForeignTenant,
   reportSessionTenant,
 } from '../sessionTenant';
@@ -207,6 +209,37 @@ function isLingeringSessionError(e: unknown): boolean {
   return e.name === 'NotAuthorizedException' && /revoked/i.test(e.message);
 }
 
+/** How long a sign-in waits for the sign-out or the sign-in before it. */
+const PENDING_SIGN_OUT_WAIT_MS = 10_000;
+
+/**
+ * How long after the answer of a sign-out the next sign-in is made. Cognito seems to revoke by whole
+ * second: a session created later in the second of a global sign-out is revoked too, and for good,
+ * so neither another read nor a refresh helps. That is inferred from its answers, not documented.
+ */
+const AFTER_SIGN_OUT_MS = 1_000;
+
+/**
+ * The errors of a user read that mean the session is over, or that there is none (as when
+ * Amplify is not configured): reading again does not help.
+ */
+const SIGNED_OUT_ERRORS: ReadonlySet<string> = new Set([
+  'UserUnAuthenticatedException',
+  'NotAuthorizedException',
+  'TokenRevokedException',
+  'TokenRefreshException',
+  'UserNotFoundException',
+  'PasswordResetRequiredException',
+  'UserNotConfirmedException',
+  'RefreshTokenReuseException',
+  'AuthUserPoolException',
+  'AuthTokenConfigException',
+]);
+
+function isSignedOutError(e: unknown): boolean {
+  return e instanceof Error && SIGNED_OUT_ERRORS.has(e.name);
+}
+
 /**
  * Map a Cognito/Amplify MFA-type string onto our normalized {@link MfaMethod},
  * or null for anything we don't model. Amplify v6 emits `'TOTP' | 'SMS' | 'EMAIL'`
@@ -271,18 +304,41 @@ export class CognitoAuthProvider
    * previous user's mapping.
    */
   private cachedMemberships: ReadonlyArray<TenantMembership> | null = null;
+  private cachedMembershipsOf: string | null = null;
 
+  /**
+   * The sign-outs and sign-ins not answered yet, which the next sign-in waits for. Settles with
+   * them and never rejects.
+   */
+  private pending: Promise<unknown> | null = null;
+
+  /** The last sign-out and the time after it in which no sign-in is made. Never rejects. */
+  private signInHeldBack: Promise<unknown> | null = null;
+
+  /** Counts the sign-ins and sign-outs begun: a sign-in answered after a newer one is not wanted. */
+  private attempts = 0;
+
+  /** Forgotten when a sign-in begins: it says nothing about the user who signs in. */
+  private accountRead: 'FAILED' | 'SIGNED_OUT' | null = null;
+
+  /** Null for every failure, as the contract requires; {@link lastAccountRead} tells them apart. */
   async getCurrentUser(): Promise<AuthUser | null> {
+    let user: AuthUser | null = null;
+    let outcome: 'FAILED' | 'SIGNED_OUT' | null;
     try {
-      // amplifyGetCurrentUser() throws if no session exists — we treat that
-      // as "not signed in" and return null. The contract requires no-throw
-      // on the no-session case.
+      // Throws if no session exists.
       await amplifyGetCurrentUser();
-      const attrs = await fetchUserAttributes();
-      return this.attributesToUser(attrs);
-    } catch {
-      return null;
+      user = this.attributesToUser(await fetchUserAttributes());
+      outcome = user ? null : 'FAILED';
+    } catch (e) {
+      outcome = isSignedOutError(e) ? 'SIGNED_OUT' : 'FAILED';
     }
+    this.accountRead = outcome;
+    return user;
+  }
+
+  lastAccountRead(): 'FAILED' | 'SIGNED_OUT' | null {
+    return this.accountRead;
   }
 
   async signIn(input: SignInInput): Promise<SignInResult> {
@@ -290,28 +346,69 @@ export class CognitoAuthProvider
       username: input.email.toLowerCase(),
       password: input.password,
     };
+    this.accountRead = null;
+    const attempt = ++this.attempts;
+    await this.signInAllowed(attempt);
     try {
-      const result = await amplifySignIn(credentials);
-      return this.mapSignInStep(result.nextStep);
+      return await this.send(attempt, amplifySignIn(credentials));
     } catch (e) {
       // A lingering local session (already signed in, or a revoked/stale token
       // from a global sign-out in a sibling app on the same user pool) wedges a
       // fresh login. Clear it and retry once so the user can always sign back in
       // rather than getting stuck. Any other error maps + propagates as usual.
       if (!isLingeringSessionError(e)) throw mapAmplifyError(e);
-      await this.signOut().catch(() => undefined); // best-effort local clear
-      const result = await tryAmplify(() => amplifySignIn(credentials));
-      return this.mapSignInStep(result.nextStep);
+      await this.endThisSession(); // best effort
+      await this.signInAllowed(attempt);
+      return tryAmplify(() => this.send(attempt, amplifySignIn(credentials)));
     }
   }
 
-  async confirmSignIn(input: ConfirmSignInInput): Promise<SignInResult> {
-    const result = await tryAmplify(() =>
-      amplifyConfirmSignIn({
-        challengeResponse: input.challengeResponse,
-      }),
+  /** Waits until neither a sign-out nor an older sign-in can end or replace the session of this one. */
+  private async signInAllowed(attempt: number): Promise<void> {
+    const checkWanted = (): void => {
+      if (attempt !== this.attempts) throw accountChangedError();
+    };
+    await this.pendingAnswered();
+    // Before the next wait too: a sign-out begun meanwhile is waited for there, without a limit.
+    checkWanted();
+    await this.signInHeldBack;
+    checkWanted();
+  }
+
+  /**
+   * The answer to a sign-in, or to its code. The library stores the session before it answers. So a
+   * sign-in that is no longer wanted by then ends its session, and only that one, before the next
+   * sign-in is sent.
+   */
+  private async send(attempt: number, request: Promise<{ nextStep: SignInNextStep }>): Promise<SignInResult> {
+    const wanted = request.then(
+      async ({ nextStep }) => {
+        if (attempt === this.attempts) return nextStep;
+        if (nextStep.signInStep === 'DONE') await amplifySignOut().catch(() => undefined);
+        throw accountChangedError();
+      },
+      (e: unknown) => {
+        throw attempt === this.attempts ? e : accountChangedError();
+      },
     );
-    return this.mapSignInStep(result.nextStep);
+    this.holdNextSignIn(wanted);
+    return this.mapSignInStep(await wanted);
+  }
+
+  private holdNextSignIn(request: Promise<unknown>): Promise<unknown> {
+    const settled = Promise.allSettled([this.pending, request]);
+    this.pending = settled;
+    void settled.then(() => {
+      if (this.pending === settled) this.pending = null;
+    });
+    return settled;
+  }
+
+  async confirmSignIn(input: ConfirmSignInInput): Promise<SignInResult> {
+    this.accountRead = null;
+    return tryAmplify(() =>
+      this.send(this.attempts, amplifyConfirmSignIn({ challengeResponse: input.challengeResponse })),
+    );
   }
 
   async signUp(input: SignUpInput): Promise<SignUpResult> {
@@ -381,13 +478,64 @@ export class CognitoAuthProvider
     );
   }
 
+  /**
+   * When the server cannot be reached, the user is signed out on this device, and may stay signed in
+   * on other devices.
+   */
   async signOut(): Promise<void> {
+    this.attempts += 1;
     // Drop the per-session memberships memo so the next identity doesn't read
     // the previous user's tenantId→env mapping in mintPartnerApiToken.
     this.cachedMemberships = null;
-    // Global sign-out invalidates refresh tokens across all of the user's
-    // sessions. See module header for the threat-model rationale.
-    await tryAmplify(() => amplifySignOut({ global: true }));
+    const signingOut = tryAmplify(() => this.endAllSessions());
+    this.signInHeldBack = this.holdNextSignIn(signingOut).then(
+      () => new Promise((resolve) => setTimeout(resolve, AFTER_SIGN_OUT_MS)),
+    );
+    await signingOut;
+  }
+
+  /**
+   * Global sign-out invalidates refresh tokens across all of the user's sessions. See module header
+   * for the threat-model rationale. The library sends the access token as it is stored, and one that
+   * has run out ends nothing. So renew it first, which asks nobody while it is still good. If that
+   * fails, the global sign-out would fail too: end this session with its refresh token instead.
+   */
+  private async endAllSessions(): Promise<void> {
+    try {
+      await fetchAuthSession();
+    } catch {
+      await amplifySignOut();
+      return;
+    }
+    await amplifySignOut({ global: true });
+  }
+
+  /** Ends only the session stored here: the user's sign-ins elsewhere stay. Never rejects. */
+  private async endThisSession(): Promise<void> {
+    this.cachedMemberships = null;
+    await this.holdNextSignIn(tryAmplify(() => amplifySignOut()));
+  }
+
+  /**
+   * Waits for a sign-out that is still running: when it is answered it deletes whatever
+   * session is stored, so it would end a sign-in made meanwhile. And for an older sign-in, whose
+   * session would replace it. It knows only those of this provider, not those of another tab.
+   * Gives up after a while, and the sign-in is then not made.
+   */
+  private async pendingAnswered(): Promise<void> {
+    if (!this.pending) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new AuthError('NETWORK_ERROR', 'An earlier sign-in or sign-out was not answered in time, so this sign-in was not made.')),
+        PENDING_SIGN_OUT_WAIT_MS,
+      );
+    });
+    try {
+      await Promise.race([this.pending, late]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async getIdToken(): Promise<string | null> {
@@ -406,8 +554,10 @@ export class CognitoAuthProvider
 
   async getMemberships(): Promise<ReadonlyArray<TenantMembership>> {
     const idToken = await this.getIdToken();
-    if (!idToken) return [];
+    return idToken ? this.fetchMemberships(idToken) : [];
+  }
 
+  private async fetchMemberships(idToken: string): Promise<ReadonlyArray<TenantMembership>> {
     const resp = await fetch(`${this.config.developerApiBase}/developer/memberships`, {
       headers: { Authorization: `Bearer ${idToken}` },
     });
@@ -459,26 +609,47 @@ export class CognitoAuthProvider
     if (!idToken) {
       throw new AuthError('INVALID_CREDENTIALS', 'Not authenticated — cannot switch tenant.');
     }
-    const resp = await fetch(`${this.config.developerApiBase}/developer/active-tenant`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tenantId }),
-    });
+    const previous = activeTenantOf(idToken);
+    const resp = await this.postActiveTenant(idToken, tenantId);
+    if (resp.status === 409) {
+      // The membership exists but is not active, so the server won't switch to it.
+      throw new AuthError('MEMBERSHIP_INACTIVE', 'The membership in that tenant is not active, so you cannot switch to it.');
+    }
     if (!resp.ok) {
       const body = await resp.text().catch(() => '');
       throw new AuthError('UNKNOWN', `Failed to switch active tenant: ${resp.status} ${body}`);
     }
-    // The tenant-switch endpoint returns { tenantId, requiresJwtRefresh,
-    // message }. requiresJwtRefresh is false on a no-op switch (the requested
-    // tenant was already active).
-    const result = (await resp.json().catch(() => ({}))) as {
+    // `requiresJwtRefresh` only says whether the stored choice changed. It is false
+    // when an earlier switch was stored but its refresh failed, or when the tenant was
+    // chosen on another device: this session's token can still name another tenant.
+    const { requiresJwtRefresh: stored } = (await resp.json().catch(() => ({}))) as {
       readonly requiresJwtRefresh?: boolean;
     };
-    if (result.requiresJwtRefresh) {
+    try {
       // Re-mint tokens so the next request carries the new active_tenant /
       // active_partner_user_id claims the Pre-Token Lambda injects.
       await tryAmplify(() => fetchAuthSession({ forceRefresh: true }));
+      if ((await this.getActiveTenant()) !== tenantId) {
+        throw new AuthError('UNKNOWN', 'Failed to switch active tenant: the refreshed session does not name it.');
+      }
+    } catch (e) {
+      // The app stays on the tenant it had, so the stored choice must go back too, or
+      // the next routine renewal moves the session. Only a choice this call made is undone.
+      // A session that names a third tenant took a newer choice, which stands.
+      const now = await this.getActiveTenant().catch(() => null);
+      if (stored && previous && previous !== tenantId && (!now || now === previous)) {
+        await this.postActiveTenant(idToken, previous).catch(() => undefined);
+      }
+      throw e;
     }
+  }
+
+  private postActiveTenant(idToken: string, tenantId: TenantId): Promise<Response> {
+    return fetch(`${this.config.developerApiBase}/developer/active-tenant`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenantId }),
+    });
   }
 
   async checkUserExists(email: string): Promise<UserExistsResult> {
@@ -555,27 +726,39 @@ export class CognitoAuthProvider
    * tenant-default context.
    *
    * The server mints for the tenant the SESSION acts in, which a switch in
-   * another tab or on another device can have moved. When the answer names
-   * another tenant than `tenantId`, the session is refreshed once (its claim may
+   * another tab or on another device can have moved. When the ID token or the
+   * answer names another tenant than `tenantId`, the session is refreshed once (its claim may
    * only be out of date) and asked again; a second mismatch rejects.
    */
   async mintPartnerApiToken(
     tenantId: TenantId,
     contextId?: string,
   ): Promise<MintedToken> {
-    const idToken = await this.getIdToken();
+    let idToken = await this.getIdToken();
     if (!idToken) {
       throw new AuthError('INVALID_CREDENTIALS', 'Not authenticated — cannot mint a Vectros API token.');
     }
-    const kind = await this.resolveTenantKind(tenantId);
+    const kind = await this.resolveTenantKind(idToken, tenantId);
+    // It may only be out of date: renew it once, then it has to match.
+    const renewed = await this.isOnAnotherAccount(idToken, tenantId);
+    if (renewed) {
+      const claim = activeTenantOf(idToken);
+      idToken = (await this.renewIdToken()) ?? idToken;
+      if (activeTenantOf(idToken) === claim) throw accountChangedError();
+      await this.assertSameAccount(idToken, tenantId);
+    }
     let minted = await this.requestScopedToken(idToken, kind, contextId);
-    if (isForeignTenant(tenantId, minted.tenantId)) {
-      const { tokens } = await tryAmplify(() => fetchAuthSession({ forceRefresh: true }));
-      const renewed = tokens?.idToken?.toString();
-      if (renewed) minted = await this.requestScopedToken(renewed, kind, contextId);
+    if (!renewed && isForeignTenant(tenantId, minted.tenantId)) {
+      const again = await this.renewIdToken();
+      if (again) minted = await this.requestScopedToken(again, kind, contextId);
     }
     assertMintedTenant(tenantId, minted.tenantId);
     return minted;
+  }
+
+  private async renewIdToken(): Promise<string | null> {
+    const { tokens } = await tryAmplify(() => fetchAuthSession({ forceRefresh: true }));
+    return tokens?.idToken?.toString() ?? null;
   }
 
   private async requestScopedToken(
@@ -633,11 +816,8 @@ export class CognitoAuthProvider
   ): Promise<ReadonlyArray<AppContextSummary>> {
     const idToken = await this.getIdToken();
     if (!idToken) return [];
-    const sessionTenant = activeTenantOf(idToken);
-    const kind = await this.resolveTenantKind(tenantId);
-    if (sessionTenant && sessionTenant !== tenantId) {
-      assertSessionAccount(sessionTenant, tenantId, await this.membershipsWith([tenantId, sessionTenant]));
-    }
+    await this.assertSameAccount(idToken, tenantId);
+    const kind = await this.resolveTenantKind(idToken, tenantId);
 
     const out: AppContextSummary[] = [];
     let startFrom: string | undefined;
@@ -749,31 +929,51 @@ export class CognitoAuthProvider
   // ------------------------------------------------------------------------
 
   /**
-   * Resolve a tenantId to its env mode ('live'|'test') for the scoped-token
-   * mint. Rejects when the id is not among the user's memberships: guessing a
-   * mode would act in a tenant nobody asked for.
+   * Refuse a request for `tenantId` when `idToken`, the token it is about to
+   * carry, is on another account: the server would answer for that one.
    */
-  private async resolveTenantKind(tenantId: TenantId): Promise<'live' | 'test'> {
-    const match = (await this.membershipsWith([tenantId])).find((m) => m.tenantId === tenantId);
-    if (!match) {
-      throw new AuthError('UNKNOWN', 'This tenant is not among your memberships, or they could not be loaded.');
-    }
-    return match.tenantKind === 'test' ? 'test' : 'live';
+  private async assertSameAccount(idToken: string, tenantId: TenantId): Promise<void> {
+    if (await this.isOnAnotherAccount(idToken, tenantId)) throw accountChangedError();
+  }
+
+  private async isOnAnotherAccount(idToken: string, tenantId: TenantId): Promise<boolean> {
+    const claim = activeTenantOf(idToken);
+    if (!claim || claim === tenantId) return false;
+    // The role decides here, and ownership can be transferred: read it now.
+    this.cachedMemberships = null;
+    return actsElsewhere(await this.membershipsNaming(idToken, claim, tenantId), claim, tenantId);
   }
 
   /**
-   * The memberships, from the memo when it holds all of `tenantIds`, else read
-   * again (one may have been joined since). An empty list is never kept: a
-   * refused call reads as one.
+   * The memoized memberships of the person `idToken` belongs to, read again when
+   * they don't name every one of `ids`: a membership can be new.
    */
-  private async membershipsWith(
-    tenantIds: ReadonlyArray<TenantId>,
+  private async membershipsNaming(
+    idToken: string,
+    ...ids: ReadonlyArray<TenantId>
   ): Promise<ReadonlyArray<TenantMembership>> {
-    const cached = this.cachedMemberships;
-    if (cached && tenantIds.every((id) => cached.some((m) => m.tenantId === id))) return cached;
-    const list = await this.getMemberships();
-    this.cachedMemberships = list.length > 0 ? list : null;
+    const person = personOf(idToken);
+    if (this.cachedMembershipsOf !== person) this.cachedMemberships = null;
+    const known = this.cachedMemberships ?? [];
+    if (ids.every((id) => known.some((m) => m.tenantId === id))) return known;
+    const list = await this.fetchMemberships(idToken);
+    // An empty answer means the session could not be read, not that nothing is left.
+    if (list.length === 0) return known;
+    this.cachedMemberships = list;
+    this.cachedMembershipsOf = person;
     return list;
+  }
+
+  /**
+   * Resolve a tenantId to its env mode ('live'|'test') for the scoped-token
+   * mint. Fails when the tenant isn't among the memberships: a guess could be the
+   * wrong one, and a page that shows Test would then read and write live data.
+   */
+  private async resolveTenantKind(idToken: string, tenantId: TenantId): Promise<'live' | 'test'> {
+    const memberships = await this.membershipsNaming(idToken, tenantId);
+    const match = memberships.find((m) => m.tenantId === tenantId);
+    if (!match) throw new AuthError('UNKNOWN', `Tenant ${tenantId} is not in the signed-in user's memberships.`);
+    return match.tenantKind === 'test' ? 'test' : 'live';
   }
 
   /** Map a memberships-endpoint row onto our normalized TenantMembership. */

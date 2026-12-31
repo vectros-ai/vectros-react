@@ -17,7 +17,13 @@
  * this interface in `getCurrentUser()`.
  */
 export interface AuthUser {
-  /** RFC 7519 `sub` — the immutable user identifier from the auth provider. */
+  /**
+   * RFC 7519 `sub` — the immutable user identifier from the auth provider. When
+   * `CurrentTenantProvider` has a `tenancyProvider`, this must be the `sub` inside
+   * the ID token that `getIdToken()` returns: with any other id, every request is
+   * refused as another person's. So are the password and two-factor methods, also without
+   * a `tenancyProvider`.
+   */
   readonly sub: string;
   /** Verified email address. */
   readonly email: string;
@@ -134,8 +140,17 @@ export interface SignInInput {
  * `nextStep.signInStep`, Auth0's MFA grant flow, etc.) into this shape.
  */
 export type SignInResult =
-  /** Sign-in is complete. User session is established. */
-  | { readonly kind: 'COMPLETE' }
+  /**
+   * Sign-in is complete. User session is established.
+   *
+   * `accountRead` is set by `<AuthProvider>`, never by a provider, when the sign-in was
+   * accepted but the user could not be read after it, so `useAuth().user` is null:
+   *   - `FAILED`: the read failed (a network error, say). The session is still there;
+   *     call `useAuth().reloadUser` to repeat only the read.
+   *   - `SIGNED_OUT`: the session is gone again. Only a new sign-in helps.
+   * It needs a provider with {@link AuthProviderAdapter.lastAccountRead}.
+   */
+  | { readonly kind: 'COMPLETE'; readonly accountRead?: 'FAILED' | 'SIGNED_OUT' }
   /** MFA challenge active. UI should prompt for the appropriate code. */
   | { readonly kind: 'MFA_REQUIRED'; readonly methods: ReadonlyArray<MfaMethod> }
   /** First-login forced password change required. */
@@ -151,6 +166,13 @@ export type SignInResult =
   | { readonly kind: 'TOTP_SETUP_REQUIRED'; readonly setup: TotpSetupDetails }
   /** Email not yet confirmed (signup incomplete). UI should redirect to confirm flow. */
   | { readonly kind: 'CONFIRMATION_REQUIRED' };
+
+/** What `useAuth().reloadUser` found. */
+export interface AccountReadResult {
+  readonly user: AuthUser | null;
+  /** Why `user` is null, if the provider can tell. As in {@link SignInResult}. */
+  readonly accountRead?: 'FAILED' | 'SIGNED_OUT';
+}
 
 export interface ConfirmSignInInput {
   /** The code or response the user provided to the active challenge. */
@@ -297,10 +319,22 @@ export interface ListAppContextsOptions {
 export interface AuthProviderAdapter {
   /**
    * Returns the currently-signed-in user, or null if no active session.
-   * Called once on app load by AuthContext + after sign-in to populate state.
+   * Called on app load by AuthContext, after sign-in, and by `useAuth().reloadUser`.
    * MUST NOT throw on "no session" — return null instead.
    */
   getCurrentUser(): Promise<AuthUser | null>;
+
+  /**
+   * Optional. How the last {@link getCurrentUser} ended when it answered null:
+   *   - `FAILED`: the user could not be read (a network error, say).
+   *   - `SIGNED_OUT`: nobody is signed in, or the session has ended.
+   *   - null: neither, for example because an app turned the user away.
+   * If you extend a provider that has it and your `getCurrentUser` answers null for a reason
+   * of its own, override this too, so that it does not report the reason of the read below.
+   * With it, `<AuthProvider>` reports a read that failed: after a sign-in in `accountRead` of
+   * {@link SignInResult}, and after a sign-in or as the app was opened in `useAuth().userReadFailed`.
+   */
+  lastAccountRead?(): 'FAILED' | 'SIGNED_OUT' | null;
 
   /**
    * Signs the user out. Implementations SHOULD perform a global sign-out
@@ -313,6 +347,11 @@ export interface AuthProviderAdapter {
    * Returns the current bearer token to attach to authenticated API calls,
    * or null if no active session. For OIDC providers this is the id_token;
    * for opaque-token providers this is whatever the API expects.
+   *
+   * MUST throw when the token could not be read (a network failure, say): null means
+   * that nobody is signed in, and `CurrentTenantProvider` then takes the user off the
+   * screen. The bundled Auth0 and Expo providers return null for a failed read too, so an
+   * app that uses one in a browser with its own `tenancyProvider` must handle that first.
    */
   getIdToken(): Promise<string | null>;
 }
@@ -327,12 +366,19 @@ export interface AuthProviderAdapter {
  * `CognitoAuthProvider` implements this in full.
  */
 export interface EmbeddedCredentialAuth {
+  /**
+   * With `CognitoAuthProvider`, a call overtaken by a newer sign-in or by a
+   * sign-out rejects with `AuthError('ACCOUNT_CHANGED')`. An app can ignore that
+   * here, for example after a double click: the newer call gives the result.
+   */
   signIn(input: SignInInput): Promise<SignInResult>;
 
   /**
    * Completes a sign-in challenge (MFA code, new password, etc.) using the
    * response the user provided. Returns the same SignInResult shape so the
    * caller can chain further challenges if the provider requires them.
+   *
+   * An overtaken call rejects as in {@link signIn}.
    */
   confirmSignIn(input: ConfirmSignInInput): Promise<SignInResult>;
 
@@ -477,7 +523,10 @@ export interface VectrosTenancyProvider {
   /**
    * Switch the active tenant. Implementations persist the choice server-side
    * AND trigger a token refresh so the next request carries the updated
-   * active-tenant claim. Resolves once the refresh (if any) has completed.
+   * active-tenant claim. Resolves once the refreshed session names the
+   * tenant, and rejects if it does not: the caller then keeps its tenant.
+   * Rejects with `AuthError('MEMBERSHIP_INACTIVE')` when the caller's
+   * membership in that tenant is not active (for example, suspended).
    */
   setActiveTenant(tenantId: TenantId): Promise<void>;
 
@@ -485,7 +534,8 @@ export interface VectrosTenancyProvider {
    * Whether an identity for `email` already exists with this provider, and
    * whether it is the current session (`isMe`). An
    * accept-invitation page uses it to choose between sign-up and linking. MUST NOT leak existence
-   * via differentiated errors — return the flags, don't throw on "not found".
+   * via differentiated errors — return the flags, don't throw on "not found". The Cognito
+   * provider answers as if nobody was signed in when the current user could not be read.
    */
   checkUserExists(email: string): Promise<UserExistsResult>;
 
@@ -501,7 +551,9 @@ export interface VectrosTenancyProvider {
   /**
    * List the AppContexts the current user can reach in `tenantId` — the
    * data-plane context switcher's OWNER enumeration. Returns an empty array
-   * when there are none / no session; MUST NOT throw on "no session".
+   * when there are none / no session; MUST NOT throw on "no session". Rejects
+   * with `AuthError('ACCOUNT_CHANGED')`, and sends nothing, when the session no
+   * longer matches `tenantId` (see `AuthErrorCode`).
    *
    * Optional: even within this Cognito-shaped interface, a fork that hasn't
    * wired app contexts can omit it, and the switcher degrades to no

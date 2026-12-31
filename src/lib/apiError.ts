@@ -30,7 +30,7 @@ export function statusCodeOf(err: unknown): number | undefined {
  * **On a record or document UPDATE this usually means the item changed while
  * your update was in flight** — whether or not you sent `expectedVersion` — and
  * that is the case this helper is for. Those paths can also answer 409 with
- * `SUBJECT_ERASURE_IN_PROGRESS` (an erasure of the data's owner is running, so
+ * `MEMBERSHIP_LIMIT_REACHED`, `SUBJECT_ERASURE_IN_PROGRESS` (an erasure of the data's owner is running, so
  * retrying does not help) and, on a document, `PUBLIC_MEDIA_TYPE_CHANGE_NOT_ALLOWED`;
  * check {@link errorCodeOf} before telling the user to reload and try again.
  *
